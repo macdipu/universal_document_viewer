@@ -182,6 +182,9 @@ class PdfSelectionController extends ChangeNotifier {
   /// Whether [page] has recognised text.
   bool hasOcr(int page) => _ocr.containsKey(page);
 
+  /// The lines OCR read from [page], null when it has none.
+  List<PdfOcrLine>? ocrLinesOf(int page) => _ocr[page] == null ? null : List.unmodifiable(_ocr[page]!);
+
   /// Records the lines read from [page] by OCR; the page's text then
   /// includes them wherever PDFium had none.
   void setOcr(int page, List<PdfOcrLine> lines) {

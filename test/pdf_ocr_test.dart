@@ -199,6 +199,34 @@ void main() {
       expect(await controller.allText(), contains('Scanned words'));
     });
 
+    test('recognised lines can be kept and restored, so the page is not read again', () async {
+      final first = await open(_FakeRecognizer(lines: const [OcrLine(text: 'Scanned words', rect: Rect.fromLTWH(100, 200, 700, 80))]));
+      expect(first.ocrLinesOf(3), isNull);
+      await first.recognizePage(3);
+      final kept = first.ocrLinesOf(3)!;
+      expect(kept.single.text, 'Scanned words');
+
+      final recognizer = _FakeRecognizer();
+      final second = await open(recognizer);
+      second.restoreOcr(3, kept);
+      expect(second.ocrStatusOf(3), PdfOcrStatus.done);
+      expect(await second.pageNeedsOcr(3), isFalse);
+      expect((await second.selection.loadLayer(3))!.text, 'Scanned words');
+      expect(recognizer.inputs, isEmpty, reason: 'nothing was read');
+    });
+
+    test('restoring ignores a bad page, and turned pages', () async {
+      final controller = await open(_FakeRecognizer());
+      const line = PdfOcrLine('x', Rect.fromLTWH(0, 0, 10, 10));
+      controller.restoreOcr(-1, const [line]);
+      controller.restoreOcr(999, const [line]);
+      expect(controller.ocrLinesOf(999), isNull);
+      await controller.rotateClockwise();
+      controller.restoreOcr(3, const [line]);
+      expect(controller.ocrStatusOf(3), PdfOcrStatus.idle);
+      expect(controller.ocrLinesOf(3), isNull);
+    });
+
     test('the recognised box sits where the line is on the page', () async {
       final recognizer = _FakeRecognizer(
         lines: const [OcrLine(text: 'abcd', rect: Rect.fromLTWH(0, 0, 400, 100))],

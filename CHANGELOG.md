@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Additive: nothing changes for existing code. No new dependency.
+
+- **Keep PDF OCR results.** `PdfController.ocrLinesOf(page)` returns the lines OCR read on a page (`PdfOcrLine`: `text` and `rect` in page points, now exported), and `restoreOcr(page, lines)` gives them back when the same file is opened again, so an app that stores them does not have to read an unchanged scan twice. The package stores nothing. Ignored on turned pages (rotation drops OCR results).
+
 ## 0.4.0
 
 Additive: nothing from 0.3 changes or is removed. No new dependency.
