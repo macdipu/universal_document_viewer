@@ -255,6 +255,23 @@ class PdfController extends DocumentController {
     }
   }
 
+  /// The lines OCR recognised on [page] (from 0), in page points from the top-left of the page as it
+  /// is upright; null when it has none (not read, or dropped by a rotation). An app can keep them
+  /// and give them back with [restoreOcr] so an unchanged file is not read again.
+  List<PdfOcrLine>? ocrLinesOf(int page) => selection.ocrLinesOf(page);
+
+  /// Gives [page] (from 0) the [lines] an earlier [ocrLinesOf] returned, as if it had just been read:
+  /// its text becomes selectable and [ocrStatusOf] says done. Ignored when no document is open, [page]
+  /// is out of range, the pages are turned ([rotation] not 0: the lines no longer sit on them) or a
+  /// read of the page is running.
+  void restoreOcr(int page, List<PdfOcrLine> lines) {
+    if (_document == null || page < 0 || page >= _pageCount || _rotation != 0) return;
+    if (_ocrStatus[page] == PdfOcrStatus.running) return;
+    selection.setOcr(page, List.of(lines));
+    _ocrStatus[page] = PdfOcrStatus.done;
+    if (!isDisposed) notifyListeners();
+  }
+
   /// Gives up on the OCR running for [page]: its result is discarded when it
   /// arrives (a recognizer can't always be interrupted).
   void cancelOcr(int page) {
