@@ -39,4 +39,12 @@ jobs:
           cache: true
       - run: dart pub global activate pana
       - name: pana
-        run: dart pub global run pana --no-warning --exit-code-threshold 0
+        run: |
+          set -o pipefail
+          dart pub global run pana --no-warning --exit-code-threshold 0 | tee pana.txt
+      - name: What pana took points for
+        if: failure()
+        run: |
+          # pana exits 127 when any point is lost; say which, where the run's annotations show it.
+          detail=$(grep -A14 -E '^### \[[~x]\]' pana.txt | head -c 3500 | awk 'BEGIN{ORS="%0A"} 1')
+          echo "::error title=pana lost points::${detail:-no section lost points; see the pana step}"
