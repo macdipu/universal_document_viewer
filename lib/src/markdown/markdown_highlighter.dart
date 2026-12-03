@@ -1,7 +1,7 @@
 // Internal to MarkdownView: not exported, so its members need no public docs.
 // ignore_for_file: public_member_api_docs
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Colours for syntax highlighting, taken from the theme so light, dark and
 /// an app's dark reading modes all stay legible.

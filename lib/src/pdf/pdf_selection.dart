@@ -99,9 +99,7 @@ class PdfHighlight {
 class PdfSelectionController extends ChangeNotifier {
   /// Reads text through [document]; [pageCount] says how many pages there
   /// are.
-  PdfSelectionController({required PdfiumDocument? Function() document, required int Function() pageCount})
-    : _document = document,
-      _pageCount = pageCount;
+  PdfSelectionController({required this._document, required this._pageCount});
 
   final PdfiumDocument? Function() _document;
   final int Function() _pageCount;

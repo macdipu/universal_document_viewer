@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_document_viewer/word.dart';
 import 'package:universal_document_viewer/src/word/word_pagination.dart';
@@ -90,8 +90,7 @@ void main() {
         '</w:tbl>',
         '<w:sectPr><w:footerReference w:type="default" r:id="rIdF"/></w:sectPr>',
       ].join(),
-      relationships:
-          '<Relationship Id="rIdF" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>',
+      relationships: '<Relationship Id="rIdF" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>',
       media: {
         'footer1.xml':
             '<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
