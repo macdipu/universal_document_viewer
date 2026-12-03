@@ -37,6 +37,11 @@ jobs:
         with:
           channel: stable
           cache: true
+      # pana checks the screenshots in pubspec.yaml with the libwebp tools (webpinfo, cwebp, ...), which the
+      # runner does not have: without them every screenshot fails "No such file or directory" and the
+      # example/screenshots section scores 0.
+      - name: Install the image tools pana needs
+        run: sudo apt-get update && sudo apt-get install -y webp
       - run: dart pub global activate pana
       - name: pana
         run: |
