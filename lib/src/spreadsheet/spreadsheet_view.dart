@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1361,9 +1361,8 @@ Future<void> _showCellDetail(
                         ? strings.formulaWithoutResult
                         : '(empty)',
                     style: value.isEmpty
-                        ? Theme.of(
-                            sheetContext,
-                          ).textTheme.bodyMedium?.copyWith(color: Theme.of(sheetContext).colorScheme.onSurfaceVariant)
+                        ? Theme.of(sheetContext).textTheme.bodyMedium
+                              ?.copyWith(color: Theme.of(sheetContext).colorScheme.onSurfaceVariant)
                         : Theme.of(sheetContext).textTheme.bodyLarge,
                   ),
                 ),

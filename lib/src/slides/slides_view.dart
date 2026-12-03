@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../common/document_selection_area.dart';
 import '../common/document_viewer_strings.dart';

@@ -44,8 +44,7 @@ class SpreadsheetController extends DocumentController {
   /// [density] fixes how roomy the grid is; left null, [SpreadsheetView]
   /// picks it from the input device (touch on phones, compact for a mouse
   /// on a desktop).
-  SpreadsheetController({ReadingPosition? initialPosition, super.onPositionChanged, this.format, SheetDensity? density})
-    : _density = density {
+  SpreadsheetController({ReadingPosition? initialPosition, super.onPositionChanged, this.format, this._density}) {
     final position = initialPosition ?? const {};
     if (position[PositionKeys.sheetIndex] case final int index when index >= 0) _initialSheetIndex = index;
     if (position[PositionKeys.verticalOffset] case final num v when v > 0) {

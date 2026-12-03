@@ -123,8 +123,7 @@ void main() {
               '<w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote>'
               '<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Second</w:t></w:r></w:p></w:footnote>'
               '<w:footnote w:id="5"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> First</w:t></w:r></w:p></w:footnote>',
-          endnotes:
-              '<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> End</w:t></w:r></w:p></w:endnote>',
+          endnotes: '<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> End</w:t></w:r></w:p></w:endnote>',
         ),
       );
       final refs = paragraphs(doc.body).single.inlines.whereType<WordNoteReference>().toList();

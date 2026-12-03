@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Colours the package's views use for search matches, as a
 /// [ThemeExtension] on the app's theme.

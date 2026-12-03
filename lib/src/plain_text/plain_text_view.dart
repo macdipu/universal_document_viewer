@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../common/document_selection_area.dart';
 import '../common/document_viewer_theme.dart';
@@ -165,11 +165,8 @@ class _TextLine extends StatelessWidget {
 
   /// Shared with [TextLineMetrics] measurement, which must match it.
   static TextStyle styleFor(BuildContext context, double fontSize) =>
-      Theme.of(context).textTheme.bodyMedium?.copyWith(
-        fontSize: fontSize,
-        height: lineHeight,
-        color: Theme.of(context).colorScheme.onSurface,
-      ) ??
+      Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(fontSize: fontSize, height: lineHeight, color: Theme.of(context).colorScheme.onSurface) ??
       TextStyle(fontSize: fontSize, height: lineHeight, color: Theme.of(context).colorScheme.onSurface);
 
   @override

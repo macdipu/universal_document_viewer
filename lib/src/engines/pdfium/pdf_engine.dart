@@ -262,14 +262,12 @@ class PdfiumDocument {
     late final PdfRenderTask task;
     task = PdfRenderTask._(() async {
       _checkOpen();
-      final bytes =
-          await _Worker.instance.call(
-                PdfiumOp.render,
-                [_id, page, fullWidth, fullHeight, x, y, width, height],
-                priority: priority,
-                onId: (id) => task._assign(id),
-              )
-              as TransferableTypedData;
+      final bytes = await _Worker.instance.call(
+        PdfiumOp.render,
+        [_id, page, fullWidth, fullHeight, x, y, width, height],
+        priority: priority,
+        onId: (id) => task._assign(id),
+      ) as TransferableTypedData;
       return PdfRenderedImage(bytes.materialize().asUint8List(), width, height);
     }());
     return task;

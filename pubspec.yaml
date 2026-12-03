@@ -25,8 +25,8 @@ screenshots:
 environment:
   # two_dimensional_scrollables 0.5.5 needs Dart ^3.11 and Flutter 3.41;
   # hook/build.dart (native assets: hooks, code_assets) needs Dart 3.10+.
-  sdk: ^3.11.4
-  flutter: '>=3.41.0'
+  sdk: ^3.13.0
+  flutter: '>=3.47.0'
 
 dependencies:
   flutter:
@@ -38,6 +38,8 @@ dependencies:
   hooks: ^2.2.0
   # Parses Markdown into the tree MarkdownView renders.
   markdown: ^7.3.1
+  # The Material widgets (flutter/material.dart is deprecated since Flutter 3.47).
+  material_ui: ^1.11.1
   # @internal on members only the package's own views call.
   meta: ^1.16.0
   path: ^1.9.1

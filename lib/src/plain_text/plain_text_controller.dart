@@ -15,7 +15,7 @@ import '../common/text_decoding.dart';
 /// top visible line, once the view has measured its lines).
 class PlainTextController extends TextLinesController {
   /// Reopens at the scroll offset saved in [initialPosition], if any.
-  PlainTextController({super.initialPosition, super.onPositionChanged, bool wrap = true}) : _wrap = wrap;
+  PlainTextController({super.initialPosition, super.onPositionChanged, this._wrap = true});
 
   /// Above this size a file is refused rather than read into memory in one
   /// pass.
