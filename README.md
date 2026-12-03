@@ -4,9 +4,14 @@
 [![CI](https://github.com/macdipu/universal_document_viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/macdipu/universal_document_viewer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Open and read documents in Flutter: **PDF, Word (.docx), Excel (.xlsx), CSV, PowerPoint (.pptx) and plain text**. The document engines are part of the package (PDF runs on PDFium; Word, spreadsheets and slides are read by Dart code written for this package), so there's no web view, no other app and no second document plugin.
+Open and read documents in Flutter: **PDF, Word (.docx), Excel (.xlsx), CSV, PowerPoint (.pptx), Markdown and plain text**, with one widget or one controller API that is the same for every format.
 
-Show any file with one widget, or build your own reader UI on one controller API that's the same for every format.
+- **Self-contained.** The document engines are part of the package: PDF is drawn by PDFium, and Word, spreadsheets and slides are read by Dart code written for this package. No web view, no other app, no second document plugin.
+- **Show a file in one line** with `DocumentViewer.file(path)`, or build your own reader screen on the controllers.
+- **Select and copy text** in every format, and read **scanned PDF pages** with the text recognizer of your choice (OCR).
+- **Everything a reader app needs:** search, zoom, table of contents, saving and restoring the reading position, PDF highlights and rotation, thumbnails, translatable text and theming.
+
+Runs on Android, iOS, macOS, Windows and Linux (not web yet).
 
 <p>
   <img src="https://raw.githubusercontent.com/macdipu/universal_document_viewer/main/screenshots/1_home.png" width="200" alt="The example app's home screen">
@@ -18,18 +23,20 @@ Show any file with one widget, or build your own reader UI on one controller API
 ## Contents
 
 - [Install](#install)
+- [Supported formats](#supported-formats)
 - [Show a document](#show-a-document)
 - [Build your own reader UI](#build-your-own-reader-ui)
-- [Where the formats differ](#where-the-formats-differ)
-- [Each format](#each-format)
+- [Select and copy text](#select-and-copy-text)
+- [Each format](#each-format) (PDF, Word, spreadsheets, PowerPoint, plain text, Markdown)
 - [Saving the reading position](#saving-the-reading-position)
 - [Errors](#errors)
 - [Translating and theming](#translating-and-theming)
 - [Thumbnails](#thumbnails)
 - [Reading a file without showing it](#reading-a-file-without-showing-it)
-- [What it reads](#what-it-reads)
 - [How it compares](#how-it-compares)
+- [Showcase](#showcase-openreader)
 - [Contributing](#contributing)
+- [Licence](#licence)
 
 ## Install
 
@@ -40,6 +47,18 @@ flutter pub add universal_document_viewer
 It needs Dart 3.11.4 or later and Flutter 3.41 or later, and runs on Android, iOS, macOS, Windows and Linux (not web yet).
 
 **PDFium** comes with it. The package's build hook (`hook/build.dart`) downloads a prebuilt PDFium for the target platform from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) at build time. The release is pinned, and every archive is checked against a pinned SHA-256 before it's used. The first build for each platform needs network access.
+
+## Supported formats
+
+| Format | What is supported |
+|---|---|
+| **PDF** | Continuous or side-by-side pages, zoom with tiles, search with a check for scanned PDFs without text, links, password-protected files |
+| **Word** | Reflowed or print layout with measured pages, headers, footers and page numbers; paragraph and character styles, lists, tables with merged cells, images, links and bookmarks, footnotes and endnotes |
+| **Excel, CSV** | Several sheets (hidden ones stay hidden), column widths, row heights, frozen panes, merged cells, fonts, fills, borders, number formats, conditional formatting (colours and data bars), notes, links |
+| **PowerPoint** | Titles, paragraphs with indent levels, tables and pictures, per slide |
+| **Plain text, Markdown** | `.txt` and other text as plain text; `.md` as a rendered preview, highlighted source or both side by side |
+
+Legacy binary `.doc`, `.xls` and `.ppt` files aren't supported yet. They're next: `.xls` first, then `.doc` and `.ppt`, each read by the package's own engines like the other formats.
 
 ## Show a document
 
@@ -77,6 +96,8 @@ For your own app bar, toolbar or search field, use a format's **controller** and
 | Saving the place | `position`, `onPositionChanged` |
 | Zoom | `zoom`, `minZoom`, `maxZoom`, `canZoomIn`, `canZoomOut`, `zoomIn()`, `zoomOut()`, `setZoom(zoom)` |
 | Search | `search(query)`, `nextMatch()`, `previousMatch()`, `clearSearch()`, `searchState` |
+| Table of contents | `await outline()` gives `OutlineEntry`s (`title`, `level`, `target`); `goToOutlineEntry(entry)` moves there. A PDF gives its bookmarks, Word its headings, a deck its slide titles and Markdown its headings; a spreadsheet and plain text give an empty list. |
+| Selection | `hasSelection`, `selectedText()`, `copySelection()`, `copyAllText()`, `clearSelection()`, `selectAll()`: see [Select and copy text](#select-and-copy-text) |
 
 `location` and `searchState` are `ValueListenable`s: listen to just the part you show. Controllers are plain `ChangeNotifier`s with no state-management package and no storage. Dispose a controller you create.
 
@@ -161,6 +182,22 @@ The API is the same everywhere; a few behaviours are worth knowing:
 
 `goTo` and `setZoom` can be called as soon as a controller exists: they take effect once the document is loaded and its view has laid it out. `status == DocumentStatus.ready` means the file is parsed, not yet drawn.
 
+## Select and copy text
+
+Every format selects text. Word, plain text, Markdown and slides use Flutter's `SelectionArea`; a PDF has its own text layer. With the mouse, drag over text (double click for a word, triple for a line), press Ctrl or Cmd+C to copy, +A to select all, Esc to clear, or right-click for a menu. On touch, long-press a word, drag the handles, and use the floating toolbar. Any controller has what a toolbar needs (`controller` here is the format's own):
+
+```dart
+controller.hasSelection;       // ValueListenable<bool>
+controller.selectedText();     // String? (cells as tab-separated rows in a spreadsheet)
+await controller.copySelection();
+await controller.copyAllText();    // the whole document, even pages not on screen
+
+// A PDF can add its own items (highlight, bookmark, look up) to the menu over selected text:
+PdfView(controller: pdf, selectionMenuItems: (context, c) => [
+  ContextMenuButtonItem(label: 'Highlight', onPressed: () => highlight(c.selectedText())),
+]);
+```
+
 ## Each format
 
 Import `universal_document_viewer.dart` for everything, or one format's library to keep imports small; each exports the shared `DocumentController` API too.
@@ -188,23 +225,31 @@ PdfPageThumbnail(controller: pdf, pageNumber: 3);
 
 Pages are built only near the viewport, each as a low-resolution image sharpened with tiles when zoomed in. Pinch, double-tap and the mouse wheel zoom. Web links open outside the app (`http`, `https` and `mailto` only); links to pages jump.
 
-#### Selecting and copying text
+#### Highlights
 
-Every format selects text. Word, plain text, Markdown and slides use Flutter's `SelectionArea`; a PDF has its own text layer. With the mouse, drag over text (double click for a word, triple for a line), press Ctrl or Cmd+C to copy, +A to select all, Esc to clear, or right-click for a menu. On touch, long-press a word, drag the handles, and use the floating toolbar. The controller has what a toolbar needs:
+The package draws highlights and keeps none: save what the user selected and give it back when the document opens again.
 
 ```dart
-pdf.hasSelection;       // ValueListenable<bool>
-pdf.selectedText();     // String? (cells as tab-separated rows in a spreadsheet)
-await pdf.copySelection();
-await pdf.copyAllText();    // the whole document, even pages not on screen
-PdfView(controller: pdf, selectionMenuItems: (context, c) => [
-  ContextMenuButtonItem(label: 'Highlight', onPressed: () => highlight(c.selectedText())),
-]);
+final ranges = await pdf.selectedRanges();                  // List<PdfTextRange>: page + character range
+pdf.setHighlights([for (final r in ranges) PdfHighlight(range: r, color: Colors.yellow)]);
 ```
+
+#### Rotate the pages
+
+```dart
+await pdf.rotateClockwise();   // also rotateCounterclockwise() and rotate(quarterTurns)
+pdf.rotation;                  // 0-3 quarter turns clockwise
+```
+
+Selection, search hits and links follow the turn; selection and OCR results are dropped. It is not saved, and the file is not changed.
+
+#### Draw over the pages
+
+`PdfView(pageOverlayBuilder: (context, page, size) => ...)` draws your own widget over each page, in the page's own box, so it stays on the page as it scrolls and zooms. It takes no touches.
 
 #### Text in scanned pages (OCR)
 
-A scanned page has no text to select. The package has no recognizer of its own (so it adds no dependency); give it one by implementing `TextRecognizer` over your platform's text recognition:
+A scanned page is a picture, so it has no text to select. The package has no recognizer of its own (so it adds no dependency); give it one by implementing `TextRecognizer` over your platform's text recognition:
 
 ```dart
 class MyRecognizer extends TextRecognizer {
@@ -220,6 +265,8 @@ if (await pdf.pageNeedsOcr(3)) await pdf.recognizePage(3);   // then it selects 
 ```
 
 `ocrStatusOf(page)` says whether a page is being read, done or failed, so you can show a button and progress. OCR text is not searchable.
+
+An app can keep what was read, so an unchanged scan is not read again: save `pdf.ocrLinesOf(page)` (`PdfOcrLine`: `text` and `rect` in page points) and hand it back with `pdf.restoreOcr(page, lines)` when the same file opens again. The package stores nothing. Turning the pages drops OCR results, so restore only while `pdf.rotation == 0`.
 
 ### Word
 
@@ -367,18 +414,6 @@ The engines work on their own, with plain Dart models:
 
 `testing.dart` has `buildDocx`, `buildXlsx` and `buildPptx`, which build small documents in memory for your tests.
 
-## What it reads
-
-| Format | |
-|---|---|
-| **PDF** | Continuous or side-by-side pages, zoom with tiles, search with a check for scanned PDFs without text, links, password-protected files |
-| **Word** | Reflowed or print layout with measured pages, headers, footers and page numbers; paragraph and character styles, lists, tables with merged cells, images, links and bookmarks, footnotes and endnotes |
-| **Excel, CSV** | Several sheets (hidden ones stay hidden), column widths, row heights, frozen panes, merged cells, fonts, fills, borders, number formats, conditional formatting (colours and data bars), notes, links |
-| **PowerPoint** | Titles, paragraphs with indent levels, tables and pictures, per slide |
-| **Plain text, Markdown** | `.txt` and other text as plain text; `.md` as a rendered preview, highlighted source or both side by side |
-
-Legacy binary `.doc`, `.xls` and `.ppt` files aren't supported yet. They're next: `.xls` first, then `.doc` and `.ppt`, each read by the package's own engines like the other formats.
-
 ## How it compares
 
 Most Flutter document packages read one format, show files through a web view or a vendor engine, or hand the file to another app.
@@ -399,6 +434,10 @@ Formats, platforms and licences are as listed on pub.dev in October 2026.
 
 Another package fits better if you need **web** (pdfrx, Syncfusion), want to **edit, fill or annotate PDFs** (pdfrx, Syncfusion: this package only reads), or need legacy **.doc, .xls or .ppt** files today.
 
+## Showcase: OpenReader
+
+[OpenReader](https://play.google.com/store/apps/details?id=com.chowdhuryelab.openreader) is a document reader app built on universal_document_viewer.
+
 ## Contributing
 
 Bug reports with a sample file, fixes and new features are welcome.
@@ -406,10 +445,6 @@ Bug reports with a sample file, fixes and new features are welcome.
 - [doc/architecture.md](doc/architecture.md): how the package is built, and where a change belongs.
 - [SECURITY.md](SECURITY.md): report a file that crashes or hangs a parser privately.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-
-## Showcase: OpenReader
-
-[OpenReader](https://play.google.com/store/apps/details?id=com.chowdhuryelab.openreader) is a document reader app built on universal_document_viewer.
 
 ## Licence
 
