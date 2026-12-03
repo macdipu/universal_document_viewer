@@ -50,7 +50,8 @@ void main() {
     await document.rotate(1);
     final after = await document.text(0);
     expect(after.sideways, isTrue, reason: 'a quarter turn makes the lines run down the page');
-    List<String> lines(String t) => t.split(RegExp(r'\r?\n')).map((l) => l.trim()).where((l) => l.isNotEmpty).toList()..sort();
+    List<String> lines(String t) =>
+        t.split(RegExp(r'\r?\n')).map((l) => l.trim()).where((l) => l.isNotEmpty).toList()..sort();
     expect(lines(after.text), lines(before.text), reason: 'the same lines, which PDFium may order differently');
     final size = document.pageSizes[0];
     for (final box in after.boxes.where((b) => !b.isEmpty)) {
@@ -71,7 +72,9 @@ void main() {
     await document.close();
   });
 
-  testWidgets('the controller turns the pages, keeps the page being read, and a new file starts upright', (tester) async {
+  testWidgets('the controller turns the pages, keeps the page being read, and a new file starts upright', (
+    tester,
+  ) async {
     final controller = PdfController()..loadFile(_features);
     await tester.pumpWidget(MaterialApp(home: PdfView(controller: controller)));
     await _until(tester, () => controller.status == DocumentStatus.ready);

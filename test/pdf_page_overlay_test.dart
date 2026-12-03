@@ -56,7 +56,10 @@ void main() {
   });
 
   testWidgets('the overlay fills the page\'s own box, so it has the page\'s shape', (tester) async {
-    final controller = await open(tester, overlay: (context, page, size) => SizedBox.expand(key: ValueKey('overlay$page')));
+    final controller = await open(
+      tester,
+      overlay: (context, page, size) => SizedBox.expand(key: ValueKey('overlay$page')),
+    );
     final size = tester.getSize(find.byKey(const ValueKey('overlay0')));
     final page = controller.document!.pageSizes[0];
     expect(size.width / size.height, closeTo(page.width / page.height, 0.01));
@@ -65,14 +68,21 @@ void main() {
   });
 
   testWidgets('the overlay stays on its page when the view scrolls to another', (tester) async {
-    final controller = await open(tester, overlay: (context, page, size) => SizedBox.expand(key: ValueKey('overlay$page')));
+    final controller = await open(
+      tester,
+      overlay: (context, page, size) => SizedBox.expand(key: ValueKey('overlay$page')),
+    );
     final before = tester.getTopLeft(find.byKey(const ValueKey('overlay0'))).dy;
     await tester.runAsync(() => controller.jumpToPage(3));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     final stillBuilt = find.byKey(const ValueKey('overlay0')).evaluate().isNotEmpty;
     if (stillBuilt) {
-      expect(tester.getTopLeft(find.byKey(const ValueKey('overlay0'))).dy, lessThan(before), reason: 'it scrolled away with its page');
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('overlay0'))).dy,
+        lessThan(before),
+        reason: 'it scrolled away with its page',
+      );
     }
     expect(find.byKey(const ValueKey('overlay3')), findsOneWidget, reason: 'the page now in view has its own');
     await _close(tester, controller);
@@ -105,7 +115,13 @@ void main() {
 
   testWidgets('a builder that returns null draws nothing, and having no builder changes nothing', (tester) async {
     final controller = await open(tester, overlay: (context, page, size) => null);
-    expect(find.byType(IgnorePointer).evaluate().where((e) => e.widget.runtimeType == IgnorePointer && (e.widget as IgnorePointer).child is SizedBox), isEmpty);
+    expect(
+      find
+          .byType(IgnorePointer)
+          .evaluate()
+          .where((e) => e.widget.runtimeType == IgnorePointer && (e.widget as IgnorePointer).child is SizedBox),
+      isEmpty,
+    );
     await _close(tester, controller);
   });
 

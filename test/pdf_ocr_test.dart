@@ -200,7 +200,11 @@ void main() {
     });
 
     test('recognised lines can be kept and restored, so the page is not read again', () async {
-      final first = await open(_FakeRecognizer(lines: const [OcrLine(text: 'Scanned words', rect: Rect.fromLTWH(100, 200, 700, 80))]));
+      final first = await open(
+        _FakeRecognizer(
+          lines: const [OcrLine(text: 'Scanned words', rect: Rect.fromLTWH(100, 200, 700, 80))],
+        ),
+      );
       expect(first.ocrLinesOf(3), isNull);
       await first.recognizePage(3);
       final kept = first.ocrLinesOf(3)!;

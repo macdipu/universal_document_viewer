@@ -24,6 +24,10 @@ import 'pdf_selection_gestures.dart';
 /// ([PdfController.selectedText]).
 typedef PdfSelectionMenuItems = List<ContextMenuButtonItem> Function(BuildContext context, PdfController controller);
 
+/// What [PdfView.pageOverlayBuilder] is: builds the overlay for zero-based page [page], whose size in PDF
+/// points is [pageSize]; null for none.
+typedef PdfPageOverlayBuilder = Widget? Function(BuildContext context, int page, Size pageSize);
+
 /// Shows the PDF a [PdfController] has opened, in its layout.
 ///
 /// Pages are built only near the viewport, each as a low-resolution image
@@ -36,9 +40,6 @@ typedef PdfSelectionMenuItems = List<ContextMenuButtonItem> Function(BuildContex
 /// click for a word, triple for a line; Ctrl or Cmd+C copies, +A selects
 /// all, right click opens a menu). The selection is the controller's
 /// ([PdfController.selectedText], [PdfController.copySelection]).
-/// What [PdfView.pageOverlayBuilder] is: builds the overlay for zero-based page [page], whose size in PDF
-/// points is [pageSize]; null for none.
-typedef PdfPageOverlayBuilder = Widget? Function(BuildContext context, int page, Size pageSize);
 
 class PdfView extends StatefulWidget {
   /// Shows [controller]'s document.

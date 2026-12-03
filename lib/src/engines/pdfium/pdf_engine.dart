@@ -365,7 +365,8 @@ class PdfiumDocument {
     _checkOpen();
     final turns = quarterTurns & 3;
     if (turns == 0) return;
-    final sizes = await _Worker.instance.call(PdfiumOp.rotate, [_id, turns], priority: PdfPriority.visible) as Float64List;
+    final sizes =
+        await _Worker.instance.call(PdfiumOp.rotate, [_id, turns], priority: PdfPriority.visible) as Float64List;
     for (var i = 0; i < pageSizes.length && i * 2 + 1 < sizes.length; i++) {
       pageSizes[i] = ui.Size(sizes[i * 2], sizes[i * 2 + 1]);
     }
