@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 Additive: nothing changes for existing code. No new dependency.
 
