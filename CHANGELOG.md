@@ -1,8 +1,15 @@
 # Changelog
 
-## 0.4.1
+## 0.5.0
 
-Additive: nothing changes for existing code. No new dependency.
+**Breaking: the widgets are now `material_ui` widgets.** Flutter 3.47 moved Material out of the framework into the `material_ui` package and deprecated `package:flutter/material.dart`. The two are separate copies of Material, with different `Theme`, `ThemeData` and `MaterialLocalizations` types, so a widget built on one cannot see the other's theme. The package now uses `package:material_ui/material_ui.dart` throughout, which means:
+
+- **Your app must be on `material_ui` too.** Use `MaterialApp` from `package:material_ui/material_ui.dart` (run `dart fix --apply --code=migrate_design_widgets` to move your imports). Under an app still on `package:flutter/material.dart`'s `MaterialApp` (including `GetMaterialApp`), the widgets fail with "No MaterialLocalizations found". If you cannot move yet, wrap them as described in the README under "Using it in an app that is still on the old Material library".
+- **New minimum: Dart 3.13 and Flutter 3.47** (was 3.11.4 and 3.41).
+- **New dependency: `material_ui`** (it brings `cupertino_ui` and `intl`). Nothing else is added.
+- No other API changes: the controllers, views, parameters and strings are as in 0.4.
+
+Also in this release:
 
 - **Keep PDF OCR results.** `PdfController.ocrLinesOf(page)` returns the lines OCR read on a page (`PdfOcrLine`: `text` and `rect` in page points, now exported), and `restoreOcr(page, lines)` gives them back when the same file is opened again, so an app that stores them does not have to read an unchanged scan twice. The package stores nothing. Ignored on turned pages (rotation drops OCR results).
 

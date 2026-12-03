@@ -10,7 +10,7 @@ Thanks for helping. Bug reports with a sample file, fixes, new format features a
 
 ## Setup
 
-You need Flutter 3.41 or later (Dart 3.11.4 or later).
+You need Flutter 3.47 or later (Dart 3.13 or later).
 
 ```sh
 git clone https://github.com/macdipu/universal_document_viewer.git

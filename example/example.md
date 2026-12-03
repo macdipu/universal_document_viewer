@@ -11,7 +11,7 @@ flutter pub add universal_document_viewer
 `DocumentViewer` picks the reader from the file type (PDF, DOCX, XLSX, CSV, PPTX, text, Markdown) and adds a toolbar with position, zoom and search.
 
 ```dart
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:universal_document_viewer/universal_document_viewer.dart';
 
 void main() => runApp(const MaterialApp(home: ViewerScreen(path: '/path/to/report.pdf')));

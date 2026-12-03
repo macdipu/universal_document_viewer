@@ -44,7 +44,9 @@ Runs on Android, iOS, macOS, Windows and Linux (not web yet).
 flutter pub add universal_document_viewer
 ```
 
-It needs Dart 3.11.4 or later and Flutter 3.41 or later, and runs on Android, iOS, macOS, Windows and Linux (not web yet).
+It needs Dart 3.13 or later and Flutter 3.47 or later, and runs on Android, iOS, macOS, Windows and Linux (not web yet).
+
+**Your app must use `material_ui`.** The widgets are built on [`material_ui`](https://pub.dev/packages/material_ui), the Material library Flutter 3.47 moved out of the framework. Use its `MaterialApp` (`import 'package:material_ui/material_ui.dart';`); `dart fix --apply --code=migrate_design_widgets` moves an app's imports. See [Using it in an app that is still on the old Material library](#using-it-in-an-app-that-is-still-on-the-old-material-library) if you cannot move yet.
 
 **PDFium** comes with it. The package's build hook (`hook/build.dart`) downloads a prebuilt PDFium for the target platform from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) at build time. The release is pinned, and every archive is checked against a pinned SHA-256 before it's used. The first build for each platform needs network access.
 
@@ -59,6 +61,37 @@ It needs Dart 3.11.4 or later and Flutter 3.41 or later, and runs on Android, iO
 | **Plain text, Markdown** | `.txt` and other text as plain text; `.md` as a rendered preview, highlighted source or both side by side |
 
 Legacy binary `.doc`, `.xls` and `.ppt` files aren't supported yet. They're next: `.xls` first, then `.doc` and `.ppt`, each read by the package's own engines like the other formats.
+
+### Using it in an app that is still on the old Material library
+
+`package:flutter/material.dart` is a separate, deprecated copy of Material, so under its `MaterialApp` the widgets cannot find their theme and fail with "No MaterialLocalizations found". An app that cannot move yet (for example one built on `GetMaterialApp`, which still uses the old library) can give the widgets what they look for with a small wrapper placed in the app's `builder`, below the old theme and above the navigator:
+
+```dart
+import 'package:flutter/material.dart' as legacy; // the old library, on purpose
+import 'package:material_ui/material_ui.dart';
+
+class MaterialUiHost extends StatelessWidget {
+  const MaterialUiHost({super.key, required this.light, required this.dark, required this.child});
+
+  final ThemeData light, dark; // your themes, as material_ui ThemeData
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    // Follow the theme the old MaterialApp resolved (its light or dark one).
+    final isDark = legacy.Theme.of(context).brightness == Brightness.dark;
+    return Localizations.override(
+      context: context,
+      delegates: const [GlobalMaterialLocalizations.delegate],
+      child: AnimatedTheme(data: isDark ? dark : light, child: ScaffoldMessenger(child: child)),
+    );
+  }
+}
+
+// MaterialApp(builder: (context, child) => MaterialUiHost(light: light, dark: dark, child: child!), ...)
+```
+
+This works in OpenReader, which is built on `GetMaterialApp`. It is a bridge: moving the app to `material_ui`'s `MaterialApp` is the better fix.
 
 ## Show a document
 
