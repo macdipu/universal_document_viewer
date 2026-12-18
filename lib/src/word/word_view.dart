@@ -2,8 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../common/document_links.dart';
 import '../common/document_selection_area.dart';
 import '../common/document_viewer_strings.dart';
 import '../engines/word/word_model.dart';
@@ -29,8 +29,10 @@ import 'word_widgets.dart';
 ///
 /// Search highlights and jumping come from
 /// [WordController.searchController]. Tapping a note mark shows the
-/// note; links open (web links outside the app, `http`/`https`/`mailto`
-/// only) or jump to their bookmark.
+/// note; links open (web links outside the app, `http`/`https`/`mailto`/
+/// `tel` only) or jump to their bookmark (matched ignoring case, as Word
+/// does). A link that can't be followed shows a short message in the
+/// nearest [ScaffoldMessenger].
 class WordView extends StatefulWidget {
   /// A view of [controller]'s document.
   const WordView({super.key, required this.controller, this.padding = const EdgeInsets.all(16)});
@@ -241,11 +243,35 @@ class _WordViewState extends State<WordView> {
       return;
     }
     final item = _itemOf(number);
-    if (item == null || attempt >= 4 || !controller.scrollController.hasClients) return;
-    final estimate = _offsetOfItem(item, 0);
+    if (item == null || attempt >= _maxJumpAttempts || !controller.scrollController.hasClients) return;
+    // Each jump builds and measures the items around the estimate, so the
+    // next estimate is closer; the list's extent also grows as it learns
+    // its items' heights.
+    final estimate = _offsetOfItem(item, _listTop);
     final position = controller.scrollController.position;
     position.jumpTo(estimate.clamp(0.0, position.maxScrollExtent));
     WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToParagraph(number, align: align, attempt: attempt + 1));
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// How many frames a jump to an unbuilt paragraph keeps refining its
+  /// estimate before giving up.
+  static const _maxJumpAttempts = 12;
+
+  /// Brings a bookmark into view: paragraph [number], at plain-text
+  /// [offset] in it. On pages, a bookmark in a later piece of a paragraph
+  /// split across pages shows that piece's page, not the first one.
+  void _jumpToBookmark(int number, int offset) {
+    if (_mode == WordViewMode.paged && offset > 0) {
+      final pagination = _pagination;
+      final first = pagination?.pageOfParagraph[number];
+      final page = pagination?.pageOfText(number, offset);
+      if (page != null && first != null && page != first) {
+        _jumpToItem(page);
+        return;
+      }
+    }
+    _jumpToParagraph(number);
   }
 
   /// The scroll offset where list item [item] starts, estimated for items
@@ -266,9 +292,10 @@ class _WordViewState extends State<WordView> {
     if (!mounted || !controller.scrollController.hasClients) return;
     final position = controller.scrollController.position;
     final target = _offsetOfItem(item, _listTop).clamp(0.0, position.maxScrollExtent);
-    if ((position.pixels - target).abs() < 1 || attempt >= 4) return;
+    if ((position.pixels - target).abs() < 1 || attempt >= _maxJumpAttempts) return;
     position.jumpTo(target);
     WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToItem(item, attempt: attempt + 1));
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   /// The list's top padding in the current layout.
@@ -297,17 +324,54 @@ class _WordViewState extends State<WordView> {
     );
   }
 
-  void _onLink(WordLink link) {
-    final anchor = link.anchor;
-    final bookmark = anchor == null ? null : controller.layout?.bookmarks[anchor];
-    if (bookmark != null) {
-      _jumpToParagraph(bookmark);
+  /// A tapped link: an address opens outside the app (its anchor, if any,
+  /// as the address's `#fragment`: a bookmark in that other document, not
+  /// this one); an anchor alone jumps to the bookmark in this document, and
+  /// Word's built-in `_top` / `_bottom` to its start / end. Tapped in a
+  /// note's sheet ([sheetContext]), a link closes the sheet first, so the
+  /// document (and any message about the link) is in front. A link that
+  /// leads nowhere says so.
+  void _onLink(WordLink link, {BuildContext? sheetContext}) {
+    if (sheetContext != null) {
+      if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onLink(link);
+      });
+      WidgetsBinding.instance.scheduleFrame();
       return;
     }
-    final uri = link.url == null ? null : Uri.tryParse(link.url!);
-    if (uri != null && const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
-      launchUrl(uri, mode: LaunchMode.externalApplication);
+    final url = link.url?.trim();
+    final anchor = link.anchor?.trim();
+    if (url != null && url.isNotEmpty) {
+      final target = anchor != null && anchor.isNotEmpty && !url.contains('#') ? '$url#$anchor' : url;
+      openExternalLink(context, target);
+      return;
     }
+    final bookmark = anchor == null || anchor.isEmpty ? null : controller.layout?.bookmark(anchor);
+    if (bookmark != null) {
+      _jumpToBookmark(bookmark.paragraph, bookmark.offset);
+      return;
+    }
+    // Word's built-in anchors, never written as bookmarks.
+    switch (anchor?.toLowerCase()) {
+      case '_top':
+        if (controller.scrollController.hasClients) controller.scrollController.position.jumpTo(0);
+      case '_bottom':
+        _jumpToEnd();
+      default:
+        showLinkFailure(context);
+    }
+  }
+
+  /// Scrolls to the end of the document, again as the list learns its
+  /// items' heights and its extent grows.
+  void _jumpToEnd({int attempt = 0}) {
+    if (!mounted || !controller.scrollController.hasClients) return;
+    final position = controller.scrollController.position;
+    if ((position.pixels - position.maxScrollExtent).abs() < 1 || attempt >= _maxJumpAttempts) return;
+    position.jumpTo(position.maxScrollExtent);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToEnd(attempt: attempt + 1));
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   void _onNote(WordNoteReference reference) {
@@ -322,7 +386,7 @@ class _WordViewState extends State<WordView> {
       builder: (sheetContext) => WordScope(
         layout: controller.layout!,
         search: controller.searchController,
-        onLink: _onLink,
+        onLink: (link) => _onLink(link, sheetContext: sheetContext),
         onNote: (_) {},
         // Paragraphs in the sheet aren't jump targets.
         anchors: <int, BuildContext>{},

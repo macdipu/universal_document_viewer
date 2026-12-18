@@ -15,6 +15,7 @@ class XlsxTestSheet {
     this.frozenColumns = 0,
     this.comments = const {},
     this.afterSheetData = '',
+    this.linkTargets = const {},
   });
 
   /// The sheet's tab name.
@@ -38,6 +39,11 @@ class XlsxTestSheet {
 
   /// Raw XML after `<sheetData>`, e.g. `<conditionalFormatting>`.
   final String afterSheetData;
+
+  /// External link targets by relationship id (`'rId5'`), for
+  /// `<hyperlink r:id>` in [afterSheetData]. `rId1` is the notes' when the
+  /// sheet has [comments].
+  final Map<String, String> linkTargets;
 }
 
 /// A cell written as-is: the XML inside `<c r="..">` and its attributes,
@@ -107,8 +113,9 @@ class XlsxTestCell {
 
 /// Builds a minimal `.xlsx` for tests: workbook + rels, shared strings,
 /// styles and the sheets - just the parts `XlsxReader` reads. [dxfs] is
-/// raw `<dxf>` XML, for conditional formatting's `dxfId`s.
-Uint8List buildXlsx(List<XlsxTestSheet> sheets, {List<String> dxfs = const []}) {
+/// raw `<dxf>` XML, for conditional formatting's `dxfId`s; [definedNames]
+/// is raw `<definedName>` XML for the workbook.
+Uint8List buildXlsx(List<XlsxTestSheet> sheets, {List<String> dxfs = const [], String definedNames = ''}) {
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
@@ -183,7 +190,7 @@ Uint8List buildXlsx(List<XlsxTestSheet> sheets, {List<String> dxfs = const []}) 
     'xl/workbook.xml',
     '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="$main" xmlns:r="$rel"><sheets>'
         '${[for (var i = 0; i < sheets.length; i++) '<sheet name="${esc(sheets[i].name)}" sheetId="${i + 1}"${sheets[i].state == null ? '' : ' state="${sheets[i].state}"'} r:id="rId${i + 1}"/>'].join()}'
-        '</sheets></workbook>',
+        '</sheets>${definedNames.isEmpty ? '' : '<definedNames>$definedNames</definedNames>'}</workbook>',
   );
 
   for (var i = 0; i < sheets.length; i++) {
@@ -212,9 +219,14 @@ Uint8List buildXlsx(List<XlsxTestSheet> sheets, {List<String> dxfs = const []}) 
             '${[for (final MapEntry(:key, :value) in sheet.comments.entries) '<comment ref="$key" authorId="${authors.indexOf(value.author)}"><text><r><t xml:space="preserve">${esc(value.text)}</t></r></text></comment>'].join()}'
             '</commentList></comments>',
       );
+    }
+    if (sheet.comments.isNotEmpty || sheet.linkTargets.isNotEmpty) {
       add(
         'xl/worksheets/_rels/sheet${i + 1}.xml.rels',
-        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="$pkg"><Relationship Id="rId1" Type="$rel/comments" Target="../comments${i + 1}.xml"/></Relationships>',
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="$pkg">'
+            '${sheet.comments.isEmpty ? '' : '<Relationship Id="rId1" Type="$rel/comments" Target="../comments${i + 1}.xml"/>'}'
+            '${[for (final MapEntry(:key, :value) in sheet.linkTargets.entries) '<Relationship Id="${esc(key)}" Type="$rel/hyperlink" Target="${esc(value).replaceAll('"', '&quot;')}" TargetMode="External"/>'].join()}'
+            '</Relationships>',
       );
     }
   }

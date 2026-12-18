@@ -64,6 +64,24 @@ class PdfSelectionGestures {
   /// must skip it.
   bool suppressZoom = false;
 
+  /// A tap ended. Returns false when it ended a double or triple click that
+  /// selected a word or a line: that is not a plain tap, so it must neither
+  /// clear the selection nor follow a link under it. Returns true otherwise.
+  bool takePlainTap() {
+    if (!suppressClear) return true;
+    suppressClear = false;
+    return false;
+  }
+
+  /// A pointer other than the mouse's primary button went down (a finger, a
+  /// pen, another button), or a double click ended without its tap being
+  /// seen: whatever an earlier double or triple click set no longer applies,
+  /// so the next tap is a plain one.
+  void resetClicks() {
+    suppressClear = false;
+    suppressZoom = false;
+  }
+
   /// Whether the pointer is being dragged to select.
   bool get isDragging => _anchor != null && _viewportPoint != null;
 

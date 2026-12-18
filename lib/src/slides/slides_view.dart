@@ -1,8 +1,12 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../common/document_links.dart';
 import '../common/document_selection_area.dart';
 import '../common/document_viewer_strings.dart';
 import '../common/document_viewer_theme.dart';
+import '../common/link_spans.dart';
 import '../engines/slides/pptx_parser.dart';
 import '../common/document_controller.dart';
 import 'slides_controller.dart';
@@ -14,6 +18,10 @@ import 'slides_controller.dart';
 /// pictures. It's a reading view rather than the original layout: the text
 /// is drawn at [SlidesController.zoom] and reflows to fit. Search matches
 /// are highlighted, the current one apart from the rest.
+///
+/// Links on text and pictures work when tapped: web, mail and phone
+/// addresses open outside the app; links to another slide, or to the next,
+/// previous, first or last slide, show it.
 class SlidesView extends StatelessWidget {
   /// Shows [controller]'s slides.
   const SlidesView({super.key, required this.controller});
@@ -43,11 +51,36 @@ class SlidesView extends StatelessWidget {
               number: index + 1,
               highlight: controller.searchQuery,
               currentOccurrence: current?.slide == index ? current!.occurrence : null,
+              onLink: (link) => _follow(context, link, index),
             ),
           ),
         );
       },
     );
+  }
+
+  /// Follows [link], tapped on slide [index]: an address opens outside the
+  /// app; a slide link or a jump shows that slide.
+  void _follow(BuildContext context, PptxLink link, int index) {
+    final last = controller.slides.length - 1;
+    switch (link) {
+      case PptxUrlLink(:final url):
+        openExternalLink(context, url);
+      case PptxSlideLink(:final slide):
+        if (slide >= 0 && slide <= last) {
+          controller.goToSlide(slide);
+        } else {
+          showLinkFailure(context);
+        }
+      case PptxJumpLink(:final jump):
+        final target = switch (jump) {
+          PptxSlideJump.next => index + 1,
+          PptxSlideJump.previous => index - 1,
+          PptxSlideJump.first => 0,
+          PptxSlideJump.last => last,
+        };
+        if (target >= 0 && target <= last) controller.goToSlide(target);
+    }
   }
 }
 
@@ -62,7 +95,13 @@ class SlideCard extends StatelessWidget {
     this.highlight = '',
     this.currentOccurrence,
     this.selectionController,
+    this.onLink,
   });
+
+  /// Follows a link tapped on the card. [SlidesView] passes one that opens
+  /// addresses and shows other slides. When null, links to addresses open
+  /// outside the app and links within the deck aren't tappable.
+  final ValueChanged<PptxLink>? onLink;
 
   /// Told what is selected on this card, and asked to clear or select all.
   /// [SlidesView] passes its controller; null for a card shown on its own.
@@ -124,13 +163,58 @@ class SlideCard extends StatelessWidget {
   static int _columnCount(List<List<String>> rows) =>
       rows.fold(0, (most, row) => row.length > most ? row.length : most);
 
+  /// Whether tapping [link] does anything here: an address the viewer may
+  /// open, or a link within the deck when there's an [onLink] to follow it.
+  bool _canFollow(PptxLink? link) => switch (link) {
+    null => false,
+    PptxUrlLink(:final url) => normalizeExternalLink(url) != null,
+    PptxSlideLink() || PptxJumpLink() => onLink != null,
+  };
+
+  void _follow(BuildContext context, PptxLink link) {
+    if (onLink case final onLink?) {
+      onLink(link);
+    } else if (link is PptxUrlLink) {
+      openExternalLink(context, link.url);
+    }
+  }
+
+  /// A paragraph's text with its links tappable: a run's link drawn as a
+  /// link, the shape's link (the rest of the text) tappable but drawn as is.
+  Widget _paragraph(BuildContext context, PptxParagraph paragraph, TextStyle? style, _Highlighter marker) {
+    final links = <_LinkRange>[];
+    final shapeLink = _canFollow(paragraph.link) ? paragraph.link : null;
+    if (paragraph.runs.isEmpty) {
+      if (shapeLink != null) links.add((start: 0, end: paragraph.text.length, link: shapeLink, styled: false));
+    } else {
+      var at = 0;
+      for (final run in paragraph.runs) {
+        final end = at + run.text.length;
+        if (_canFollow(run.link)) {
+          links.add((start: at, end: end, link: run.link!, styled: true));
+        } else if (shapeLink != null) {
+          links.add((start: at, end: end, link: shapeLink, styled: false));
+        }
+        at = end;
+      }
+    }
+    if (links.isEmpty) return marker.text(paragraph.text, style);
+    return _LinkedText(
+      text: paragraph.text,
+      style: style,
+      matches: marker.marks(paragraph.text),
+      links: links,
+      onLink: (link) => _follow(context, link),
+    );
+  }
+
   Widget _block(BuildContext context, PptxBlock block, _Highlighter marker) {
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     return switch (block) {
-      PptxParagraph(text: final paragraph, :final level) => Padding(
+      PptxParagraph(:final level) => Padding(
         padding: EdgeInsets.only(left: 18.0 * level),
-        child: marker.text(paragraph, text.bodyLarge),
+        child: _paragraph(context, block, text.bodyLarge, marker),
       ),
       PptxTable(:final rows) => SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -150,10 +234,113 @@ class SlideCard extends StatelessWidget {
           ],
         ),
       ),
-      PptxImage(:final bytes) => Center(
-        child: Image.memory(bytes, fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox.shrink()),
+      PptxImage(:final bytes, :final link) => Center(
+        child: _canFollow(link)
+            ? Semantics(
+                link: true,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => _follow(context, link!),
+                    child: Image.memory(bytes, fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox.shrink()),
+                  ),
+                ),
+              )
+            : Image.memory(bytes, fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox.shrink()),
       ),
     };
+  }
+}
+
+/// Part of a paragraph, [start] to [end], that follows [link] when tapped;
+/// drawn as a link when [styled].
+typedef _LinkRange = ({int start, int end, PptxLink link, bool styled});
+
+/// A paragraph with links. It owns their tap recognizers: they're made
+/// again only when the links change, so a rebuild doesn't drop a tap in
+/// progress, and disposed when it leaves the screen.
+class _LinkedText extends StatefulWidget {
+  const _LinkedText({
+    required this.text,
+    required this.style,
+    required this.matches,
+    required this.links,
+    required this.onLink,
+  });
+
+  final String text;
+  final TextStyle? style;
+
+  /// The search's highlights in [text].
+  final List<SpanMark> matches;
+
+  /// In order, not overlapping.
+  final List<_LinkRange> links;
+
+  final ValueChanged<PptxLink> onLink;
+
+  @override
+  State<_LinkedText> createState() => _LinkedTextState();
+}
+
+class _LinkedTextState extends State<_LinkedText> {
+  /// One per entry of the widget's links, in order.
+  final _recognizers = <TapGestureRecognizer>[];
+
+  void _makeRecognizers() {
+    for (final range in widget.links) {
+      final link = range.link;
+      // Reads the widget at tap time, so a newer onLink is used.
+      _recognizers.add(TapGestureRecognizer()..onTap = () => widget.onLink(link));
+    }
+  }
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _makeRecognizers();
+  }
+
+  @override
+  void didUpdateWidget(_LinkedText old) {
+    super.didUpdateWidget(old);
+    if (!listEquals(old.links, widget.links)) {
+      _disposeRecognizers();
+      _makeRecognizers();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final linkStyle = linkTextStyle(context);
+    final links = <SpanMark>[
+      for (var i = 0; i < widget.links.length; i++)
+        (
+          start: widget.links[i].start,
+          end: widget.links[i].end,
+          style: widget.links[i].styled ? linkStyle : null,
+          recognizer: _recognizers[i],
+        ),
+    ];
+    return Text.rich(
+      TextSpan(
+        style: widget.style,
+        children: markedSpans(widget.text, matches: widget.matches, links: links),
+      ),
+    );
   }
 }
 
@@ -173,19 +360,24 @@ class _Highlighter {
   /// Occurrences drawn so far on this slide.
   int _seen = 0;
 
+  /// [text]'s occurrences, counted as drawn: call once per text, in the
+  /// order the card draws them.
+  List<SpanMark> marks(String text) {
+    if (_needle.isEmpty) return const [];
+    final lower = text.toLowerCase();
+    return [
+      for (var i = lower.indexOf(_needle); i != -1; i = lower.indexOf(_needle, i + _needle.length))
+        (start: i, end: i + _needle.length, style: _seen++ == _current ? _currentMatch : _match, recognizer: null),
+    ];
+  }
+
   Widget text(String text, TextStyle? style) {
     if (_needle.isEmpty) return Text(text, style: style);
-    final lower = text.toLowerCase();
-    final spans = <TextSpan>[];
-    var start = 0;
-    for (var i = lower.indexOf(_needle); i != -1; i = lower.indexOf(_needle, start)) {
-      if (i > start) spans.add(TextSpan(text: text.substring(start, i)));
-      final style = _seen == _current ? _currentMatch : _match;
-      spans.add(TextSpan(text: text.substring(i, i + _needle.length), style: style));
-      _seen++;
-      start = i + _needle.length;
-    }
-    spans.add(TextSpan(text: text.substring(start)));
-    return Text.rich(TextSpan(style: style, children: spans));
+    return Text.rich(
+      TextSpan(
+        style: style,
+        children: markedSpans(text, matches: marks(text)),
+      ),
+    );
   }
 }

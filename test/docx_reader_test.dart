@@ -184,6 +184,165 @@ void main() {
       );
     });
 
+    test('HYPERLINK \\l with an unquoted bookmark links to it', () {
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:p><w:fldSimple w:instr=" HYPERLINK \\l _Toc123 \\h "><w:r><w:t>toc</w:t></w:r></w:fldSimple>'
+          '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+          '<w:r><w:instrText xml:space="preserve"> HYPERLINK \\l _Toc456 </w:instrText></w:r>'
+          '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>entry</w:t></w:r>'
+          '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+        ),
+      );
+      final texts = paragraphs(doc.body).single.inlines.whereType<WordText>().toList();
+      expect(texts.firstWhere((t) => t.text == 'toc').link, const WordLink(anchor: '_Toc123'));
+      expect(texts.firstWhere((t) => t.text == 'entry').link, const WordLink(anchor: '_Toc456'));
+    });
+
+    test('a hyperlink to a part of the package is not an address', () {
+      const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:p><w:hyperlink r:id="rWeb"><w:r><w:t>web</w:t></w:r></w:hyperlink>'
+          '<w:hyperlink r:id="rPart" w:anchor="there"><w:r><w:t>part</w:t></w:r></w:hyperlink></w:p>',
+          relationships:
+              '<Relationship Id="rWeb" Type="$r/hyperlink" Target="https://example.com/" TargetMode="External"/>'
+              '<Relationship Id="rPart" Type="$r/hyperlink" Target="media/other.xml"/>',
+        ),
+      );
+      final texts = paragraphs(doc.body).single.inlines.whereType<WordText>().toList();
+      expect(texts.firstWhere((t) => t.text == 'web').link, const WordLink(url: 'https://example.com/'));
+      expect(texts.firstWhere((t) => t.text == 'part').link, const WordLink(anchor: 'there'));
+    });
+
+    test('bookmarks outside paragraphs mark the next paragraph', () {
+      String cell(String text) => '<w:tc><w:p><w:r><w:t>$text</w:t></w:r></w:p></w:tc>';
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:bookmarkStart w:id="1" w:name="beforeTable"/>'
+          '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>'
+          '<w:tr>${cell('a1')}${cell('b1')}</w:tr>'
+          '<w:bookmarkStart w:id="2" w:name="betweenRows"/>'
+          '<w:tr>${cell('a2')}<w:bookmarkStart w:id="3" w:name="betweenCells"/>${cell('b2')}</w:tr>'
+          '</w:tbl>'
+          '<w:bookmarkStart w:id="4" w:name="afterTable"/>'
+          '${p('after')}',
+        ),
+      );
+      List<String> marks(List<WordBlock> blocks) => [
+        for (final inline in paragraphs(blocks).single.inlines)
+          if (inline is WordBookmark) inline.name,
+      ];
+      final table = doc.body.whereType<WordTable>().single;
+      expect(marks(table.rows[0].cells[0].blocks), ['beforeTable']);
+      expect(marks(table.rows[1].cells[0].blocks), ['betweenRows']);
+      expect(marks(table.rows[1].cells[1].blocks), ['betweenCells']);
+      expect(marks(doc.body.whereType<WordParagraph>().toList()), ['afterTable']);
+    });
+
+    test('bookmarks before or in a covered (merged) cell mark the merged cell', () {
+      String cell(String text, {String? merge}) =>
+          '<w:tc>${merge == null ? '' : '<w:tcPr><w:vMerge${merge.isEmpty ? '' : ' w:val="$merge"'}/></w:tcPr>'}'
+          '<w:p><w:r><w:t>$text</w:t></w:r></w:p></w:tc>';
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>'
+          '<w:tr>${cell('a1')}${cell('merged', merge: 'restart')}</w:tr>'
+          '<w:tr>${cell('a2')}<w:bookmarkStart w:id="1" w:name="beforeCovered"/>'
+          '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:bookmarkStart w:id="2" w:name="inCovered"/></w:p></w:tc></w:tr>'
+          '<w:tr>${cell('a3')}${cell('b3')}</w:tr>'
+          '</w:tbl>',
+        ),
+      );
+      List<String> marks(List<WordBlock> blocks) => [
+        for (final inline in paragraphs(blocks).single.inlines)
+          if (inline is WordBookmark) inline.name,
+      ];
+      final table = doc.body.whereType<WordTable>().single;
+      expect(marks(table.rows[0].cells[1].blocks), ['beforeCovered', 'inCovered']);
+      expect(paragraphs(table.rows[0].cells[1].blocks).single.plainText, 'merged');
+      expect(marks(table.rows[2].cells[0].blocks), isEmpty);
+    });
+
+    test('a long chain of notes citing each other is read to its end', () {
+      const length = 150;
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:p><w:r><w:t>A</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p>',
+          endnotes: [
+            for (var i = 1; i <= length; i++)
+              '<w:endnote w:id="$i"><w:p><w:r><w:t>E$i</w:t></w:r><w:r><w:footnoteReference w:id="$i"/></w:r></w:p></w:endnote>',
+          ].join(),
+          footnotes: [
+            for (var i = 1; i <= length; i++)
+              '<w:footnote w:id="$i"><w:p><w:r><w:t>F$i</w:t></w:r>'
+                  '${i < length ? '<w:r><w:endnoteReference w:id="${i + 1}"/></w:r>' : ''}</w:p></w:footnote>',
+          ].join(),
+        ),
+      );
+      expect(doc.endnotes.length, length);
+      expect(doc.footnotes.length, length);
+    });
+
+    test('a footnote cited only from an endnote is read', () {
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:p><w:r><w:t>A</w:t></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p>',
+          endnotes:
+              '<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> End</w:t></w:r>'
+              '<w:r><w:footnoteReference w:id="7"/></w:r></w:p></w:endnote>',
+          footnotes: '<w:footnote w:id="7"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Foot</w:t></w:r></w:p></w:footnote>',
+        ),
+      );
+      expect(paragraphs(doc.endnotes['1']!).single.plainText, 'i End1');
+      expect(paragraphs(doc.footnotes['7']!).single.plainText, '1 Foot');
+    });
+
+    test('built-in heading styles are headings without an outline level', () {
+      final doc = DocxReader.read(
+        buildDocx(
+          '${p('one', props: '<w:pStyle w:val="Heading1"/>')}'
+          '${p('two', props: '<w:pStyle w:val="MyHeading"/>')}'
+          '${p('three', props: '<w:pStyle w:val="Custom"/>')}'
+          '${p('missing style', props: '<w:pStyle w:val="heading3"/>')}'
+          '${p('body text', props: '<w:pStyle w:val="Heading1"/><w:outlineLvl w:val="9"/>')}'
+          '${p('plain')}',
+          styles:
+              '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+              '<w:style w:type="paragraph" w:styleId="MyHeading"><w:name w:val="Mine"/><w:basedOn w:val="Heading1"/></w:style>'
+              '<w:style w:type="paragraph" w:styleId="Custom"><w:name w:val="Heading 2"/></w:style>',
+        ),
+      );
+      expect([for (final p in paragraphs(doc.body)) p.outlineLevel], [0, 0, 1, 2, null, null]);
+    });
+
+    test('links keep the look the document gives them', () {
+      const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      String link(String text, {String run = ''}) =>
+          '<w:hyperlink r:id="rWeb"><w:r><w:rPr>$run</w:rPr><w:t>$text</w:t></w:r></w:hyperlink>';
+      final doc = DocxReader.read(
+        buildDocx(
+          '<w:p>${link('bare')}${link('styled', run: '<w:rStyle w:val="Hyperlink"/>')}'
+          '${link('coloured', run: '<w:color w:val="00AA00"/>')}</w:p>'
+          '<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>'
+          '<w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter</w:t></w:r></w:hyperlink></w:p>',
+          relationships:
+              '<Relationship Id="rWeb" Type="$r/hyperlink" Target="https://example.com/" TargetMode="External"/>',
+          styles:
+              '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/>'
+              '<w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>'
+              '<w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style>',
+        ),
+      );
+      final texts = paragraphs(doc.body).expand((p) => p.inlines).whereType<WordText>();
+      bool decorated(String text) => texts.firstWhere((t) => t.text == text).decorateLink;
+      expect(decorated('bare'), isTrue, reason: 'no look of its own: drawn as a link');
+      expect(decorated('styled'), isFalse);
+      expect(texts.firstWhere((t) => t.text == 'styled').format.underline, UnderlineStyle.single);
+      expect(decorated('coloured'), isFalse);
+      expect(decorated('Chapter'), isFalse, reason: 'a table of contents entry keeps its style');
+    });
+
     test('not a document', () {
       expect(
         () => DocxReader.read(

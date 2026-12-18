@@ -26,7 +26,8 @@ class XlsxFormatException implements Exception {
 /// strings, numbers, booleans, errors, formulas with their saved results),
 /// the formatting a reader shows (number format, bold, italic, solid fill
 /// with theme and indexed colours, cell borders), conditional formatting
-/// (see [ConditionalRule] for which rules), comments, and frozen panes.
+/// (see [ConditionalRule] for which rules), comments, frozen panes, links
+/// (`<hyperlink>`s and `HYPERLINK("...")` cells) and defined names.
 ///
 /// Sheets are streamed (XML events, not a document tree), so a large sheet
 /// doesn't hold its whole XML tree in memory. Callers should check the
@@ -108,8 +109,33 @@ abstract final class XlsxReader {
               ),
       );
     }
-    return Workbook(sheets, date1904: date1904);
+    return Workbook(sheets, date1904: date1904, definedNames: _definedNames(workbook.rootElement, sheets.length));
   }
+
+  /// Names a workbook defines (§18.2.5), at most [_maxDefinedNames]. A
+  /// `localSheetId` outside the workbook's sheets drops the name.
+  static List<DefinedName> _definedNames(XmlElement workbook, int sheetCount) {
+    final names = <DefinedName>[];
+    for (final element in _child(workbook, 'definedNames')?.childElements ?? const <XmlElement>[]) {
+      if (element.localName != 'definedName') continue;
+      if (names.length >= _maxDefinedNames) break;
+      final name = element.getAttribute('name')?.trim() ?? '';
+      var refersTo = element.innerText.trim();
+      if (refersTo.startsWith('=')) refersTo = refersTo.substring(1);
+      if (name.isEmpty || refersTo.isEmpty) continue;
+      final scope = element.getAttribute('localSheetId');
+      final sheetIndex = scope == null ? null : int.tryParse(scope);
+      if (scope != null && (sheetIndex == null || sheetIndex < 0 || sheetIndex >= sheetCount)) continue;
+      final hidden = element.getAttribute('hidden');
+      names.add(
+        DefinedName(name: name, refersTo: refersTo, sheetIndex: sheetIndex, hidden: hidden == '1' || hidden == 'true'),
+      );
+    }
+    return names;
+  }
+
+  /// Defined names a workbook may hold, so a hostile file can't fill memory.
+  static const _maxDefinedNames = 10000;
 
   static XmlElement? _child(XmlElement parent, String localName) =>
       parent.childElements.where((e) => e.localName == localName).firstOrNull;
@@ -515,6 +541,8 @@ abstract final class XlsxReader {
     final hiddenRows = <int>{};
     final merges = <CellRange>[];
     final hyperlinks = <CellAddress, String>{};
+    // HYPERLINK() cells: the address, or the cell holding it.
+    final formulaLinks = <CellAddress, ({String? target, CellAddress? source})>{};
 
     var rowIndex = -1;
     var columnIndex = -1;
@@ -556,6 +584,16 @@ abstract final class XlsxReader {
       }
       // Outside the grid Excel allows (a damaged or hostile file).
       if (rowIndex < 0 || rowIndex >= _maxRows || columnIndex < 0 || columnIndex >= _maxColumns) return;
+      // =HYPERLINK("url", "label") links its cell, as in Excel.
+      // They share the sheet's one link budget with <hyperlink>s.
+      if (cellFormula != null && linkedCells < _maxLinkedCells && cellFormula.contains(_hyperlinkWord)) {
+        final link = _hyperlinkFormula(_unescapeOoxml(cellFormula));
+        if (link != null) {
+          final address = (row: rowIndex, column: columnIndex);
+          if (!formulaLinks.containsKey(address)) linkedCells++;
+          formulaLinks[address] = link;
+        }
+      }
       final cellValue = _cellValue(
         cellType,
         value,
@@ -630,7 +668,14 @@ abstract final class XlsxReader {
                 null => null,
               };
               final location = attr('location');
-              final link = target ?? (location == null ? null : '#$location');
+              // A file link plus a place in it (`r:id` and `location`) keeps
+              // both, as `target#location`.
+              final link = switch ((target, location)) {
+                (final target?, final location?) when location.isNotEmpty => '$target#$location',
+                (final target?, _) => target,
+                (null, final location?) when location.isNotEmpty => '#$location',
+                _ => null,
+              };
               final range = _range(attr('ref'));
               if (link != null && range != null) {
                 // Every cell of a linked range opens it, as in Excel; a
@@ -742,6 +787,21 @@ abstract final class XlsxReader {
       }
     }
 
+    // HYPERLINK() cells; a <hyperlink> on the same cell wins. A cell
+    // reference argument uses that cell's text.
+    for (final MapEntry(key: address, value: link) in formulaLinks.entries) {
+      final target = switch (link) {
+        (target: final String target, source: _) => target,
+        (target: null, source: final source?) => switch (rows[source.row]) {
+          final row? when source.column < row.length => row[source.column]?.text.trim(),
+          _ => null,
+        },
+        _ => null,
+      };
+      if (target == null || target.isEmpty) continue;
+      hyperlinks.putIfAbsent(address, () => target);
+    }
+
     // A note on a cell outside the data still needs its row.
     for (final address in comments.keys) {
       rows.putIfAbsent(address.row, () => <SheetCell?>[]);
@@ -795,6 +855,34 @@ abstract final class XlsxReader {
 
   /// Cells one sheet's links may cover in all.
   static const _maxLinkedCells = 100000;
+
+  static final _hyperlinkWord = RegExp('hyperlink', caseSensitive: false);
+  static final _hyperlinkCall = RegExp(r'\s*=?\s*(?:_xlfn\.)?HYPERLINK\s*\(\s*', caseSensitive: false);
+  static final _stringLiteral = RegExp(r'"((?:[^"]|"")*)"');
+  static final _cellReference = RegExp(r'\$?([A-Za-z]{1,3})\$?(\d{1,7})');
+  static final _argumentEnd = RegExp(r'\s*[,)]');
+
+  /// The link a `HYPERLINK(link, [label])` formula opens: its first
+  /// argument when that is a string (`"https://..."`, `"#Sheet2!A1"`), or
+  /// the cell it names when that is a plain reference on this sheet
+  /// (`B2`, `$B$2`). Null for anything else (a computed address).
+  static ({String? target, CellAddress? source})? _hyperlinkFormula(String formula) {
+    final call = _hyperlinkCall.matchAsPrefix(formula);
+    if (call == null) return null;
+    if (_stringLiteral.matchAsPrefix(formula, call.end) case final literal?
+        when _argumentEnd.matchAsPrefix(formula, literal.end) != null) {
+      final target = literal.group(1)!.replaceAll('""', '"').trim();
+      return target.isEmpty ? null : (target: target, source: null);
+    }
+    if (_cellReference.matchAsPrefix(formula, call.end) case final reference?
+        when _argumentEnd.matchAsPrefix(formula, reference.end) != null) {
+      final row = int.parse(reference.group(2)!) - 1;
+      final column = _columnOf(reference.group(1)!);
+      if (row < 0 || row >= _maxRows || column < 0 || column >= _maxColumns) return null;
+      return (target: null, source: (row: row, column: column));
+    }
+    return null;
+  }
 
   /// `B2:C5` (or a single `B2`) -> a zero-based range.
   static CellRange? _range(String? ref) {

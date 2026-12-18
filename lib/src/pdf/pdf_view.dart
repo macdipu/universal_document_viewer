@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture, ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:vector_math/vector_math_64.dart' show Quad;
 
+import '../common/document_links.dart';
 import '../common/document_viewer_theme.dart';
 import '../common/document_viewer_strings.dart';
 import '../common/reader_contract.dart';
@@ -100,8 +101,18 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
   var _tilesByPage = <int, List<PdfTileKey>>{};
   var _tileLevel = 1;
 
-  /// Links per page, loaded on first tap.
+  /// Links per page, loaded on first tap or mouse hover.
   final _links = <int, List<PdfLink>>{};
+
+  /// Link loads under way, one per page, so hovering doesn't ask again.
+  final _linkLoads = <int, Future<List<PdfLink>>>{};
+
+  /// Bumped when the links read so far stop matching the pages (another
+  /// document, or the pages turned): a load started before is dropped.
+  var _linkGeneration = 0;
+
+  /// Whether the mouse is over a link, for a pointing-hand cursor.
+  final _overLink = ValueNotifier<bool>(false);
 
   Offset? _doubleTapAt;
 
@@ -184,6 +195,7 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
     _transform.dispose();
     _cache?.dispose();
     _gestures.dispose();
+    _overLink.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -196,6 +208,9 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
       _cache?.dispose();
       _cache = document == null ? null : PdfImageCache(document);
       _links.clear();
+      _linkLoads.clear();
+      _linkGeneration++;
+      _overLink.value = false;
     }
     if (mounted) setState(() {});
   }
@@ -279,16 +294,23 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
     _snap.forward(from: 0);
   }
 
-  void _jumpToPage(int page) {
+  /// Shows [page]; with [top] (points down the displayed page), puts that
+  /// spot at the top of the view rather than the page's top edge.
+  void _jumpToPage(int page, {double? top}) {
     final layout = _layout;
+    final document = controller.document;
     if (layout == null || page < 0 || page >= layout.pages.length) return;
     final rect = layout.pages[page];
     final visible = _visibleRect();
+    double? spot;
+    if (top != null && document != null && page < document.pageSizes.length) {
+      spot = rect.top + top * rect.width / document.pageSizes[page].width;
+    }
     _setTransform(
       _scale,
       layout.isHorizontal
-          ? Offset(rect.left - PdfLayout.margin, visible.top)
-          : Offset(visible.left, rect.top - PdfLayout.margin),
+          ? Offset(rect.left - PdfLayout.margin, spot ?? visible.top)
+          : Offset(visible.left, spot ?? rect.top - PdfLayout.margin),
     );
   }
 
@@ -401,23 +423,79 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
     final document = controller.document;
     final layout = _layout;
     if (document == null || layout == null) return;
+    final rotation = controller.rotation;
     final factor = document.pageSizes[page].width / layout.pages[page].width;
-    final point = local * factor;
-    final links = _links[page] ??= await document.links(page).catchError((Object _) => <PdfLink>[]);
-    for (final link in links) {
-      if (!link.rects.any((r) => r.inflate(2).contains(point))) continue;
-      if (link.page != null) {
-        _jumpToPage(link.page!);
-        return;
+    final links = await _loadLinks(document, page);
+    if (!mounted || !identical(document, controller.document)) return;
+    // The pages turned meanwhile: the tap and the links are for the old orientation.
+    if (controller.rotation != rotation) return;
+    final link = _linkAt(links, local * factor);
+    if (link == null) {
+      widget.onTap?.call();
+    } else if (link.page case final target?) {
+      if (link.pagePoint case final point?) {
+        unawaited(controller.goToPagePoint(target, point));
+      } else {
+        _jumpToPage(target);
       }
-      final uri = link.url == null ? null : Uri.tryParse(link.url!);
-      if (uri != null && const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-        return;
-      }
+    } else if (link.url != null) {
+      await openExternalLink(context, link.url);
+    } else {
+      // A link to a page the document doesn't have.
+      showLinkFailure(context);
     }
-    widget.onTap?.call();
   }
+
+  /// Page [page]'s links: those read already, or read now (once, however
+  /// often it is asked meanwhile). An unreadable page has none.
+  Future<List<PdfLink>> _loadLinks(PdfiumDocument document, int page) {
+    if (_links[page] case final links?) return SynchronousFuture(links);
+    final generation = _linkGeneration;
+    return _linkLoads[page] ??= document
+        .links(page, priority: PdfPriority.visible)
+        .catchError((Object _) => <PdfLink>[])
+        .then((links) {
+          if (generation == _linkGeneration) {
+            _links[page] = links;
+            _linkLoads.remove(page);
+          }
+          return links;
+        });
+  }
+
+  /// The link under [point] (page points), if any.
+  static PdfLink? _linkAt(List<PdfLink> links, Offset point) {
+    for (final link in links) {
+      if (link.rects.any((r) => r.inflate(2).contains(point))) return link;
+    }
+    return null;
+  }
+
+  /// The mouse moved over [page] at [local] (its pixels): note whether it is
+  /// over text or a link. The page's links are read the first time.
+  void _onHover(int page, Offset local) {
+    _gestures.hover(page, local);
+    final document = controller.document;
+    final layout = _layout;
+    if (document == null || layout == null || page >= layout.pages.length) return;
+    final point = local * (document.pageSizes[page].width / layout.pages[page].width);
+    final links = _links[page];
+    if (links != null) {
+      _overLink.value = _linkAt(links, point) != null;
+      return;
+    }
+    _overLink.value = false;
+    _hoverAt = (page, local);
+    unawaited(
+      _loadLinks(document, page).then((_) {
+        // Still resting there: look again now the links are in.
+        if (mounted && _hoverAt == (page, local) && _links.containsKey(page)) _onHover(page, local);
+      }),
+    );
+  }
+
+  /// Where the mouse last waited for a page's links to load.
+  (int, Offset)? _hoverAt;
 
   /// Mouse-and-touchpad platforms, where pinch-to-zoom comes from a touchpad
   /// gesture (handled here) rather than from touch, and where the zoom
@@ -827,10 +905,11 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
                   onDoubleTapDown: (details) => _doubleTapAt = details.localPosition,
                   onDoubleTap: () {
                     // A double click that selected a word is not a zoom.
-                    if (_gestures.suppressZoom) {
-                      _gestures.suppressZoom = false;
-                      return;
-                    }
+                    // The double tap won over the page's tap, whose end
+                    // would have reset the click flags: reset them here.
+                    final selectedWord = _gestures.suppressZoom;
+                    _gestures.resetClicks();
+                    if (selectedWord) return;
                     final visible = _visibleRect();
                     final focus = visible.topLeft + (_doubleTapAt ?? viewport.center(Offset.zero)) / _scale;
                     _setZoom(_scale > 1.1 ? 1 : 2.5, focus: focus);
@@ -868,6 +947,8 @@ class _PdfViewState extends State<PdfView> with SingleTickerProviderStateMixin {
                                     tiles: _tilesByPage[page] ?? const [],
                                     devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
                                     onTap: (local) => _onPageTap(page, local),
+                                    onHover: (local) => _onHover(page, local),
+                                    overLink: _overLink,
                                     selection: controller.selection,
                                     selectionColor: _selectionColor(context),
                                     gestures: _gestures,
@@ -917,6 +998,8 @@ class _PdfPage extends StatelessWidget {
     required this.tiles,
     required this.devicePixelRatio,
     required this.onTap,
+    required this.onHover,
+    required this.overLink,
     required this.selection,
     required this.selectionColor,
     required this.gestures,
@@ -939,6 +1022,8 @@ class _PdfPage extends StatelessWidget {
   final List<PdfTileKey> tiles;
   final double devicePixelRatio;
   final void Function(Offset local) onTap;
+  final void Function(Offset local) onHover;
+  final ValueListenable<bool> overLink;
   final PdfSelectionController selection;
   final Color selectionColor;
   final PdfSelectionGestures gestures;
@@ -979,15 +1064,19 @@ class _PdfPage extends StatelessWidget {
     );
     return Semantics(
       label: DocumentViewerStrings.of(context).page(page + 1),
-      child: ValueListenableBuilder<bool>(
-        valueListenable: gestures.overText,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([gestures.overText, overLink]),
         child: Listener(
           onPointerDown: (event) {
             if (event.kind == PointerDeviceKind.mouse && event.buttons == kPrimaryButton) {
               onPrimaryDown(event.localPosition);
+            } else {
+              // A finger or a pen (on a touch laptop, say) after a double
+              // click: its tap is a plain one.
+              gestures.resetClicks();
             }
           },
-          onPointerHover: (event) => gestures.hover(page, event.localPosition),
+          onPointerHover: (event) => onHover(event.localPosition),
           child: RawGestureDetector(
             behavior: HitTestBehavior.opaque,
             gestures: {
@@ -1012,11 +1101,10 @@ class _PdfPage extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTapUp: (details) {
-                if (gestures.suppressClear) {
-                  gestures.suppressClear = false;
-                } else {
-                  selection.clear();
-                }
+                // The tap that ends a double or triple click selected a word
+                // or a line: it neither clears that nor follows a link.
+                if (!gestures.takePlainTap()) return;
+                selection.clear();
                 onTap(details.localPosition);
               },
               onSecondaryTapUp: (details) => onSecondaryTap(details.localPosition, details.globalPosition),
@@ -1024,8 +1112,12 @@ class _PdfPage extends StatelessWidget {
             ),
           ),
         ),
-        builder: (context, overText, child) =>
-            MouseRegion(cursor: overText ? SystemMouseCursors.text : MouseCursor.defer, child: child),
+        builder: (context, child) => MouseRegion(
+          cursor: overLink.value
+              ? SystemMouseCursors.click
+              : (gestures.overText.value ? SystemMouseCursors.text : MouseCursor.defer),
+          child: child,
+        ),
       ),
     );
   }

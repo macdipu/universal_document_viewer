@@ -66,15 +66,19 @@ class WordController extends DocumentController {
   /// The parsed document; null until loaded.
   WordDocument? get document => _layout?.document;
 
-  /// The document's headings (paragraphs with an outline level), nested by
-  /// level; the target is the paragraph number.
+  /// The document's headings (paragraphs with an outline level, or in a
+  /// built-in heading style), nested by level; the target is the paragraph
+  /// number. Like Word's navigation pane, headings in the main text and its
+  /// tables count; those in headers, footers and notes don't.
   @override
   Future<List<OutlineEntry>> outline() async {
     final layout = _layout;
     if (layout == null) return const [];
     return [
       for (var i = 0; i < layout.paragraphs.length; i++)
-        if (layout.paragraphs[i].outlineLevel != null && layout.paragraphs[i].plainText.trim().isNotEmpty)
+        if (layout.paragraphs[i].outlineLevel != null &&
+            layout.items[layout.itemOfParagraph[i]].kind == WordItemKind.body &&
+            layout.paragraphs[i].plainText.trim().isNotEmpty)
           OutlineEntry(
             title: layout.paragraphs[i].plainText.replaceAll(RegExp(r'\s+'), ' ').trim(),
             level: layout.paragraphs[i].outlineLevel!.clamp(0, 8),

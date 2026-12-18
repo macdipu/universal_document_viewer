@@ -276,7 +276,7 @@ sealed class WordInline {
 /// A stretch of text with one formatting (from a run, `w:r`).
 class WordText extends WordInline {
   /// [text] formatted by [format], part of [link] if it isn't null.
-  const WordText(this.text, {this.format = RunFormat.plain, this.link});
+  const WordText(this.text, {this.format = RunFormat.plain, this.link, this.decorateLink = true});
 
   /// The text as shown (field results included, field codes left out).
   final String text;
@@ -286,6 +286,12 @@ class WordText extends WordInline {
 
   /// The link this text belongs to, or null if it isn't linked.
   final WordLink? link;
+
+  /// For linked text: whether the viewer draws it in the link colour and
+  /// underlined. False when the document gives the text a look of its own
+  /// (the Hyperlink character style, a colour or underline set on the run,
+  /// a table of contents entry), which is then kept as it is.
+  final bool decorateLink;
 
   @override
   String get plainText => text;

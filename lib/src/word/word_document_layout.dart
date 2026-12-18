@@ -71,8 +71,23 @@ class WordDocumentLayout {
   /// For each paragraph number, the index of the item that shows it.
   final itemOfParagraph = <int>[];
 
-  /// Bookmark name -> paragraph number.
+  /// Bookmark name, lower-cased (Word matches names ignoring case; the
+  /// first of a name wins) -> paragraph number. Look names up with
+  /// [bookmark].
   final bookmarks = <String, int>{};
+
+  /// Bookmark name, lower-cased -> where it is in its paragraph's
+  /// [WordParagraph.plainText].
+  final bookmarkOffsets = <String, int>{};
+
+  /// The paragraph number and plain-text offset of bookmark [name],
+  /// ignoring case; null when the document has no such bookmark.
+  ({int paragraph, int offset})? bookmark(String name) {
+    final key = name.toLowerCase();
+    final paragraph = bookmarks[key];
+    if (paragraph == null) return null;
+    return (paragraph: paragraph, offset: bookmarkOffsets[key] ?? 0);
+  }
 
   final _numbers = Map<WordParagraph, int>.identity();
 
@@ -97,8 +112,16 @@ class WordDocumentLayout {
         paragraphs.add(block);
         itemOfParagraph.add(item);
         _numbers[block] = number;
+        var offset = 0;
         for (final inline in block.inlines) {
-          if (inline is WordBookmark) bookmarks.putIfAbsent(inline.name, () => number);
+          if (inline is WordBookmark) {
+            final key = inline.name.toLowerCase();
+            if (!bookmarks.containsKey(key)) {
+              bookmarks[key] = number;
+              bookmarkOffsets[key] = offset;
+            }
+          }
+          offset += inline.plainText.length;
         }
       case WordTable():
         for (final row in block.rows) {

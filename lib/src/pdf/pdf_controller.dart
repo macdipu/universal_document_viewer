@@ -163,6 +163,9 @@ class PdfController extends DocumentController {
   List<PdfHighlight> get highlights => selection.highlights;
 
   /// The PDF's bookmarks; each entry's target is a page number (from 1).
+  ///
+  /// A bookmark with no title is kept, with an empty title (show a
+  /// placeholder for it), so the entries nested under it keep their place.
   @override
   Future<List<OutlineEntry>> outline() async {
     final document = _document;
@@ -170,11 +173,26 @@ class PdfController extends DocumentController {
     try {
       return [
         for (final entry in await document.outline())
-          if (entry.title.isNotEmpty)
-            OutlineEntry(title: entry.title, level: entry.level, target: entry.page == null ? null : entry.page! + 1),
+          _PdfOutlineEntry(
+            title: entry.title,
+            level: entry.level,
+            target: entry.page == null ? null : entry.page! + 1,
+            pagePoint: entry.pagePoint,
+          ),
       ];
     } catch (_) {
       return const [];
+    }
+  }
+
+  /// Moves to [entry], which [outline] gave: to the spot on its page that
+  /// the bookmark names, when it names one, else to the top of its page.
+  @override
+  void goToOutlineEntry(OutlineEntry entry) {
+    if (entry case _PdfOutlineEntry(:final target?, :final pagePoint?)) {
+      unawaited(goToPagePoint(target - 1, pagePoint));
+    } else {
+      super.goToOutlineEntry(entry);
     }
   }
 
@@ -689,18 +707,29 @@ enum PdfOcrStatus {
 abstract interface class _PdfViewHandle {
   double get zoom;
   void setZoom(double zoom);
-  void jumpToPage(int page);
+  void jumpToPage(int page, {double? top});
   void showMatch(PdfTextMatch match);
+}
+
+/// A PDF bookmark as [PdfController.outline] gives it: it also keeps the
+/// spot on the page the bookmark names. Equal to an [OutlineEntry] with the
+/// same title, level and target.
+class _PdfOutlineEntry extends OutlineEntry {
+  const _PdfOutlineEntry({required super.title, required super.level, super.target, this.pagePoint});
+
+  /// [PdfOutlineEntry.pagePoint].
+  final Offset? pagePoint;
 }
 
 /// For [PdfView] only: connects the view on screen.
 @internal
 extension PdfControllerView on PdfController {
-  /// Connects the view on screen.
+  /// Connects the view on screen. [jumpToPage] shows a page (0-based), with
+  /// the spot [top] points down it at the top of the view when given.
   void attachView({
     required double Function() zoom,
     required void Function(double zoom) setZoom,
-    required void Function(int page) jumpToPage,
+    required void Function(int page, {double? top}) jumpToPage,
     required void Function(PdfTextMatch match) showMatch,
   }) {
     _view = _ViewCallbacks(zoom, setZoom, jumpToPage, showMatch);
@@ -708,6 +737,27 @@ extension PdfControllerView on PdfController {
 
   /// Disconnects the view.
   void detachView() => _view = null;
+
+  /// Shows [page] (0-based) with the spot [pagePoint] (a link's or a
+  /// bookmark's, in PDF coordinates) at the top of the view; the top of the
+  /// page when the spot can't be placed, or when no view is attached yet.
+  Future<void> goToPagePoint(int page, Offset pagePoint) async {
+    final document = _document;
+    if (document == null || _view == null || page < 0 || page >= document.pageCount) return jumpToPage(page + 1);
+    final rotation = _rotation;
+    double? top;
+    try {
+      top = await document.topOf(page, pagePoint);
+    } catch (_) {
+      // Closed or failed meanwhile: the top of the page will do.
+    }
+    if (!identical(document, _document)) return;
+    // The pages turned meanwhile: the spot was measured on the old orientation.
+    if (_rotation != rotation) top = null;
+    final view = _view;
+    if (view == null) return jumpToPage(page + 1);
+    view.jumpToPage(page, top: top);
+  }
 }
 
 class _ViewCallbacks implements _PdfViewHandle {
@@ -715,7 +765,7 @@ class _ViewCallbacks implements _PdfViewHandle {
 
   final double Function() _zoom;
   final void Function(double) _setZoom;
-  final void Function(int) _jumpToPage;
+  final void Function(int, {double? top}) _jumpToPage;
   final void Function(PdfTextMatch) _showMatch;
 
   @override
@@ -725,7 +775,7 @@ class _ViewCallbacks implements _PdfViewHandle {
   void setZoom(double zoom) => _setZoom(zoom);
 
   @override
-  void jumpToPage(int page) => _jumpToPage(page);
+  void jumpToPage(int page, {double? top}) => _jumpToPage(page, top: top);
 
   @override
   void showMatch(PdfTextMatch match) => _showMatch(match);

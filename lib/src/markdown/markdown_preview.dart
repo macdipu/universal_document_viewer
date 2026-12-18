@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -10,11 +11,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../common/document_controller.dart';
+import '../common/document_links.dart';
 import '../common/document_selection_area.dart';
 import '../common/document_viewer_strings.dart';
+import 'markdown_anchors.dart';
 import 'markdown_highlighter.dart';
 
 /// Renders Markdown source with native widgets: headings, lists, tables,
@@ -31,6 +33,9 @@ class MarkdownPreview extends StatefulWidget {
   /// Told what is selected; null for no reporting.
   final DocumentController? selectionController;
 
+  /// Lets the owner scroll this preview to a heading; null for none.
+  final MarkdownPreviewNavigator? navigator;
+
   /// Past this many characters the preview stops and says so; Code mode still
   /// shows everything. Keeps parsing a huge file from freezing the UI.
   static const int maxPreviewChars = 1000000;
@@ -42,29 +47,176 @@ class MarkdownPreview extends StatefulWidget {
     required this.fontSize,
     required this.controller,
     this.selectionController,
+    this.navigator,
   });
 
   @override
   State<MarkdownPreview> createState() => _MarkdownPreviewState();
 }
 
+/// Lets [MarkdownView] scroll the preview it shows to a heading.
+class MarkdownPreviewNavigator {
+  _MarkdownPreviewState? _state;
+
+  /// Scrolls to the [occurrence]-th (from 0) heading whose plain text is
+  /// [title]; false when no preview is up or it has no such heading.
+  bool revealHeading(String title, int occurrence) => _state?._revealHeading(title, occurrence) ?? false;
+}
+
+/// Where an anchor is: the top-level block holding it, and the id of a
+/// keyed widget inside that block (a footnote), if there is one.
+typedef _Anchor = ({int block, String? inner});
+
 class _MarkdownPreviewState extends State<MarkdownPreview> {
   List<md.Node> _blocks = const [];
   bool _truncated = false;
 
+  /// Each block's key, made when it is first built, to find it on screen.
+  List<GlobalKey?> _blockKeys = const [];
+
+  /// Keys of footnotes inside a block, by their normalized id.
+  final _innerKeys = <String, GlobalKey>{};
+
+  /// Heading slugs, footnote and footnote-reference ids, normalized.
+  Map<String, _Anchor> _anchors = const {};
+
+  /// The top-level headings in order (the ones the outline lists): their
+  /// [markdownHeadingKey] and block.
+  List<({String text, int block})> _headings = const [];
+
+  /// Bumped by each reveal, so an older one still in flight gives up.
+  int _revealToken = 0;
+
   @override
   void initState() {
     super.initState();
+    widget.navigator?._state = this;
     _parse();
   }
 
   @override
   void didUpdateWidget(MarkdownPreview old) {
     super.didUpdateWidget(old);
+    if (old.navigator != widget.navigator) {
+      if (old.navigator?._state == this) old.navigator!._state = null;
+      widget.navigator?._state = this;
+    }
     if (!identical(old.lines, widget.lines)) _parse();
   }
 
+  @override
+  void dispose() {
+    _revealToken++;
+    if (widget.navigator?._state == this) widget.navigator!._state = null;
+    super.dispose();
+  }
+
+  void _index() {
+    _blockKeys = List.filled(_blocks.length, null);
+    _innerKeys.clear();
+    final anchors = <String, _Anchor>{};
+    final headings = <({String text, int block})>[];
+    final slugger = MarkdownSlugger();
+    for (var i = 0; i < _blocks.length; i++) {
+      void walk(md.Node node) {
+        if (node is! md.Element) return;
+        if (_headingTags.contains(node.tag)) {
+          // A heading in a list item, quote or footnote has an anchor but
+          // isn't in the outline.
+          if (identical(node, _blocks[i])) {
+            headings.add((text: markdownHeadingKey(markdownPlainText(node.children)), block: i));
+          }
+          final slug = slugger.slug(markdownPlainText(node.children, imageAlt: false, collapseWhitespace: false));
+          anchors.putIfAbsent(slug, () => (block: i, inner: null));
+        }
+        final id = node.attributes['id'];
+        if (id != null && id.isNotEmpty) {
+          final key = normalizeMarkdownAnchor(id);
+          // Footnotes get their own key, so a long list scrolls to the right one.
+          anchors.putIfAbsent(key, () => (block: i, inner: node.tag == 'li' ? key : null));
+        }
+        if (node.tag == 'pre' || node.tag == 'code') return;
+        node.children?.forEach(walk);
+      }
+
+      walk(_blocks[i]);
+    }
+    _anchors = anchors;
+    _headings = headings;
+  }
+
+  static const _headingTags = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
+
+  GlobalKey _innerKey(String id) => _innerKeys.putIfAbsent(normalizeMarkdownAnchor(id), GlobalKey.new);
+
+  /// Scrolls to the target of an in-document link (`#heading`, a footnote);
+  /// false when there is no such target.
+  bool _revealAnchor(String fragment) {
+    final anchor = _anchors[normalizeMarkdownAnchor(fragment)];
+    if (anchor == null) return false;
+    unawaited(_scrollTo(anchor.block, anchor.inner));
+    return true;
+  }
+
+  bool _revealHeading(String title, int occurrence) {
+    final text = markdownHeadingKey(title);
+    var seen = 0;
+    for (final h in _headings) {
+      if (h.text != text) continue;
+      if (seen++ == occurrence) {
+        unawaited(_scrollTo(h.block, null));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Brings block [index] (or the keyed widget [inner] in it) to the top.
+  ///
+  /// Blocks are built lazily, so one far away has no context yet: jump to
+  /// where it should be, estimated from the blocks on screen, and look again
+  /// after the frame, until it is built.
+  Future<void> _scrollTo(int index, String? inner) async {
+    final token = ++_revealToken;
+    for (var attempt = 0; attempt < 60; attempt++) {
+      // A reload (see _parse) bumps the token too, so index stays in range;
+      // checked anyway, as this runs unawaited.
+      if (!mounted || token != _revealToken || !widget.controller.hasClients) return;
+      if (index < 0 || index >= _blockKeys.length) return;
+      final target = (inner == null ? null : _innerKeys[inner]?.currentContext) ?? _blockKeys[index]?.currentContext;
+      if (target != null && target.mounted) {
+        await Scrollable.ensureVisible(target);
+        return;
+      }
+      final position = widget.controller.position;
+      var first = -1;
+      var last = -1;
+      var built = 0;
+      var extent = 0.0;
+      for (var i = 0; i < _blockKeys.length; i++) {
+        final box = _blockKeys[i]?.currentContext?.findRenderObject();
+        if (box is! RenderBox || !box.hasSize) continue;
+        if (first < 0) first = i;
+        last = i;
+        built++;
+        extent += box.size.height;
+      }
+      final double offset;
+      if (built == 0) {
+        offset = position.maxScrollExtent * index / _blocks.length;
+      } else {
+        final average = extent / built;
+        final distance = index < first ? index - first : index - last;
+        offset = position.pixels + distance * math.max(average, 1);
+      }
+      position.jumpTo(offset.clamp(position.minScrollExtent, position.maxScrollExtent));
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
   void _parse() {
+    // Blocks are about to change: a reveal in flight targets the old ones.
+    _revealToken++;
     var budget = MarkdownPreview.maxPreviewChars;
     var count = 0;
     for (final line in widget.lines) {
@@ -73,17 +225,18 @@ class _MarkdownPreviewState extends State<MarkdownPreview> {
       count++;
     }
     _truncated = count < widget.lines.length;
+    // YAML front matter is metadata, not content (the outline skips it too).
+    final start = math.min(markdownFrontMatterEnd(widget.lines), count);
+    final shown = widget.lines.sublist(start, count);
     try {
-      _blocks = md.Document(
-        extensionSet: md.ExtensionSet.gitHubFlavored,
-        encodeHtml: false,
-      ).parseLines(widget.lines.sublist(0, count));
+      _blocks = md.Document(extensionSet: md.ExtensionSet.gitHubFlavored, encodeHtml: false).parseLines(shown);
     } catch (_) {
       // Malformed input must never break the reader: show it as plain text.
       _blocks = [
-        md.Element('p', [md.Text(widget.lines.sublist(0, count).join('\n'))]),
+        md.Element('p', [md.Text(shown.join('\n'))]),
       ];
     }
+    _index();
   }
 
   @override
@@ -108,8 +261,15 @@ class _MarkdownPreviewState extends State<MarkdownPreview> {
               );
             }
             return Padding(
+              key: _blockKeys[i] ??= GlobalKey(),
               padding: const EdgeInsets.only(bottom: 12),
-              child: _Block(node: _blocks[i], fontSize: widget.fontSize, baseDirectory: widget.baseDirectory),
+              child: _Block(
+                node: _blocks[i],
+                fontSize: widget.fontSize,
+                baseDirectory: widget.baseDirectory,
+                onAnchor: _revealAnchor,
+                anchorKey: _innerKey,
+              ),
             );
           },
         ),
@@ -121,11 +281,23 @@ class _MarkdownPreviewState extends State<MarkdownPreview> {
 /// One top-level block. It owns the tap recognizers of its links, so they
 /// are disposed when it scrolls away or rebuilds, not kept for the document.
 class _Block extends StatefulWidget {
-  const _Block({required this.node, required this.fontSize, required this.baseDirectory});
+  const _Block({
+    required this.node,
+    required this.fontSize,
+    required this.baseDirectory,
+    required this.onAnchor,
+    required this.anchorKey,
+  });
 
   final md.Node node;
   final double fontSize;
   final String? baseDirectory;
+
+  /// Scrolls to an in-document link's target (`#id`); false when missing.
+  final bool Function(String fragment) onAnchor;
+
+  /// The key for the element with id [id] (a footnote), to scroll to it.
+  final GlobalKey Function(String id) anchorKey;
 
   @override
   State<_Block> createState() => _BlockState();
@@ -156,6 +328,9 @@ class _BlockState extends State<_Block> {
       fontSize: widget.fontSize,
       baseDirectory: widget.baseDirectory,
       recognizers: _recognizers,
+      context: context,
+      onAnchor: widget.onAnchor,
+      anchorKey: widget.anchorKey,
     ).block(widget.node);
   }
 }
@@ -259,12 +434,20 @@ class _Ctx {
   final String? baseDirectory;
   final List<TapGestureRecognizer> recognizers;
 
+  /// The block's context, for telling the reader a link didn't work.
+  final BuildContext context;
+  final bool Function(String fragment) onAnchor;
+  final GlobalKey Function(String id) anchorKey;
+
   _Ctx({
     required this.theme,
     required this.palette,
     required this.fontSize,
     required this.baseDirectory,
     required this.recognizers,
+    required this.context,
+    required this.onAnchor,
+    required this.anchorKey,
   });
 
   ColorScheme get scheme => theme.colorScheme;
@@ -343,6 +526,19 @@ class _Ctx {
         return Divider(height: 24, color: scheme.outlineVariant);
       case 'table':
         return table(e, base);
+      case 'section':
+        // The footnotes, gathered at the end: a rule, then a numbered list.
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Divider(height: 24, color: scheme.outlineVariant),
+            for (final c in e.children ?? const <md.Node>[])
+              if (c is md.Element && c.tag == 'ol')
+                list(c, base.copyWith(fontSize: fontSize * 0.9), 0)
+              else
+                block(c, style: base),
+          ],
+        );
       default:
         // Unknown block (raw HTML etc.): show its text rather than dropping it.
         final kids = e.children;
@@ -382,8 +578,11 @@ class _Ctx {
       } else {
         marker = Text(ordered ? '${number++}.' : (depth == 0 ? '•' : (depth == 1 ? '◦' : '▪')), style: base);
       }
+      final id = child.attributes['id'];
       items.add(
         Padding(
+          // A footnote has an id that links point at.
+          key: id == null || id.isEmpty ? null : anchorKey(id),
           padding: const EdgeInsets.only(bottom: 4),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -513,7 +712,9 @@ class _Ctx {
 
   // ---- Inline
 
-  List<InlineSpan> inline(List<md.Node>? nodes, TextStyle style) {
+  /// [link] is the tap handler of the link these nodes sit in, if any, so an
+  /// image inside a link opens it too.
+  List<InlineSpan> inline(List<md.Node>? nodes, TextStyle style, {VoidCallback? link}) {
     final out = <InlineSpan>[];
     for (final n in nodes ?? const <md.Node>[]) {
       if (n is md.Text) {
@@ -525,21 +726,21 @@ class _Ctx {
         case 'em':
           out.add(
             TextSpan(
-              children: inline(e.children, style),
+              children: inline(e.children, style, link: link),
               style: const TextStyle(fontStyle: FontStyle.italic),
             ),
           );
         case 'strong':
           out.add(
             TextSpan(
-              children: inline(e.children, style),
+              children: inline(e.children, style, link: link),
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           );
         case 'del':
           out.add(
             TextSpan(
-              children: inline(e.children, style),
+              children: inline(e.children, style, link: link),
               style: const TextStyle(decoration: TextDecoration.lineThrough),
             ),
           );
@@ -557,11 +758,12 @@ class _Ctx {
           out.add(const TextSpan(text: '\n'));
         case 'a':
           final href = e.attributes['href'];
-          final recognizer = TapGestureRecognizer()..onTap = () => _open(href);
+          void open() => _open(href);
+          final recognizer = TapGestureRecognizer()..onTap = open;
           recognizers.add(recognizer);
           out.add(
             TextSpan(
-              children: inline(e.children, style),
+              children: inline(e.children, style, link: open),
               recognizer: recognizer,
               style: TextStyle(
                 color: scheme.primary,
@@ -571,9 +773,15 @@ class _Ctx {
             ),
           );
         case 'img':
-          out.add(
-            WidgetSpan(alignment: PlaceholderAlignment.middle, child: image(e.attributes['src'], e.attributes['alt'])),
-          );
+          var picture = image(e.attributes['src'], e.attributes['alt']);
+          if (link != null) {
+            // A WidgetSpan ignores the link's recognizer: tap the image itself.
+            picture = MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: link, child: picture),
+            );
+          }
+          out.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: picture));
         case 'input':
           final checked = e.attributes.containsKey('checked');
           out.add(
@@ -588,7 +796,7 @@ class _Ctx {
           );
         default:
           // Raw HTML such as <b> or <details>: keep the text.
-          out.addAll(inline(e.children, style));
+          out.addAll(inline(e.children, style, link: link));
       }
     }
     return out;
@@ -596,15 +804,22 @@ class _Ctx {
 
   static final _scheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:');
 
-  Future<void> _open(String? href) async {
-    if (href == null || href.isEmpty) return;
-    final uri = Uri.tryParse(href);
-    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https' || uri.scheme == 'mailto')) return;
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {
-      // No handler for the link; nothing to do.
+  /// Follows a link: `#anchor` scrolls the preview, an address with a scheme
+  /// (or starting `www.`) opens outside the app. Anything else, such as a
+  /// relative path to another file, can't be followed from here, and the
+  /// reader is told so.
+  void _open(String? href) {
+    final target = href?.trim() ?? '';
+    if (target.startsWith('#')) {
+      if (!onAnchor(target)) showLinkFailure(context);
+      return;
     }
+    // In Markdown `other.md` or `example.com` is a relative path, not a host.
+    if (!_scheme.hasMatch(target) && !target.toLowerCase().startsWith('www.')) {
+      showLinkFailure(context);
+      return;
+    }
+    unawaited(openExternalLink(context, target));
   }
 
   Widget image(String? src, String? alt) {

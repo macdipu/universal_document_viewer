@@ -8,7 +8,7 @@ import 'number_format.dart';
 /// isolate can be sent back to the UI isolate.
 class Workbook {
   /// Creates a workbook from its [sheets].
-  const Workbook(this.sheets, {this.date1904 = false});
+  const Workbook(this.sheets, {this.date1904 = false, this.definedNames = const []});
 
   /// The sheets in workbook (tab) order, hidden ones included.
   final List<Worksheet> sheets;
@@ -16,6 +16,10 @@ class Workbook {
   /// Whether date serials count from 1904-01-01 (old Mac Excel files)
   /// rather than 1900-01-00. Cell text already accounts for it.
   final bool date1904;
+
+  /// Named places and constants from `<definedNames>` (Excel's Name
+  /// Manager), in file order. Empty for CSV.
+  final List<DefinedName> definedNames;
 
   /// The sheets' names, in workbook order.
   List<String> get sheetNames => [for (final sheet in sheets) sheet.name];
@@ -27,6 +31,33 @@ class Workbook {
     }
     return null;
   }
+}
+
+/// A defined name (Excel's Name Manager): a [name] that stands for a
+/// place or a formula, e.g. `SalesTotal` for `Summary!$B$12`.
+class DefinedName {
+  /// Creates a name for [refersTo], scoped to the whole workbook or, with
+  /// [sheetIndex], to one sheet.
+  const DefinedName({required this.name, required this.refersTo, this.sheetIndex, this.hidden = false});
+
+  /// The name as written, e.g. `SalesTotal` or `_xlnm.Print_Area`.
+  final String name;
+
+  /// What the name stands for, as the file writes it (no leading `=`): a
+  /// reference (`Summary!$B$12`, `'My Sheet'!$A:$A`), a constant or a
+  /// formula.
+  final String refersTo;
+
+  /// The sheet the name belongs to (`localSheetId`), as an index into
+  /// [Workbook.sheets] (hidden sheets included); null for a workbook-wide
+  /// name.
+  final int? sheetIndex;
+
+  /// Whether the name is hidden from Excel's Name Manager.
+  final bool hidden;
+
+  /// One of Excel's own names (`_xlnm.Print_Area`, `_xlnm._FilterDatabase`).
+  bool get isBuiltIn => name.toLowerCase().startsWith('_xlnm.');
 }
 
 /// Whether a sheet's tab is shown, from `<sheet state>` in the workbook.

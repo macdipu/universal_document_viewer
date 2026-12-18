@@ -275,4 +275,164 @@ void main() {
     expect(controller.pages, isNull);
     expect(controller.pageCount, isNull);
   });
+
+  group('links', () {
+    String line(int i) => '<w:p><w:r><w:t>Line $i</w:t></w:r></w:p>';
+    String bookmarked(String name, String text) =>
+        '<w:p><w:bookmarkStart w:id="9" w:name="$name"/><w:r><w:t>$text</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>';
+    String internalLink(String anchor, String text, {String run = ''}) =>
+        '<w:p><w:hyperlink w:anchor="$anchor"><w:r><w:rPr>$run</w:rPr><w:t>$text</w:t></w:r></w:hyperlink></w:p>';
+
+    /// Taps the start of the paragraph showing [text]: a paragraph is as wide
+    /// as the view, and its middle may be past the text.
+    Future<void> tapStart(WidgetTester tester, String text) =>
+        tester.tapAt(tester.getTopLeft(find.textContaining(text, findRichText: true).first) + const Offset(6, 6));
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    testWidgets('an in-document link jumps to its bookmark, whatever the case', (tester) async {
+      final controller = await load(
+        tester,
+        buildDocx(
+          '${internalLink('target', 'Go down')}'
+          '${[for (var i = 0; i < 250; i++) line(i)].join()}'
+          '${bookmarked('Target', 'The destination')}'
+          '${[for (var i = 0; i < 50; i++) line(i)].join()}',
+        ),
+      );
+      await pumpView(tester, controller);
+      expect(shows('The destination'), isFalse);
+      await tapStart(tester, 'Go down');
+      await settle(tester);
+      expect(shows('The destination'), isTrue);
+      final top = tester.getTopLeft(find.byType(WordView)).dy;
+      final y = tester.getTopLeft(find.textContaining('The destination', findRichText: true)).dy;
+      expect(y, inInclusiveRange(top, top + 600));
+    });
+
+    testWidgets('a raised (superscript) link is tappable', (tester) async {
+      final controller = await load(
+        tester,
+        buildDocx(
+          '${internalLink('far', 'sup', run: '<w:vertAlign w:val="superscript"/>')}'
+          '${[for (var i = 0; i < 250; i++) line(i)].join()}'
+          '${bookmarked('far', 'Far away')}',
+        ),
+      );
+      await pumpView(tester, controller);
+      expect(shows('Far away'), isFalse);
+      await tester.tap(find.text('sup', findRichText: true));
+      await settle(tester);
+      expect(shows('Far away'), isTrue);
+    });
+
+    testWidgets('a link that leads nowhere says so', (tester) async {
+      final controller = await load(tester, buildDocx(internalLink('missing', 'Broken link')));
+      await pumpView(tester, controller);
+      await tapStart(tester, 'Broken link');
+      await tester.pump();
+      expect(find.text("Couldn't open this link."), findsOneWidget);
+    });
+
+    testWidgets('a link in a note closes the note, then jumps', (tester) async {
+      final controller = await load(
+        tester,
+        buildDocx(
+          '<w:p><w:r><w:t>Claim</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+          '${[for (var i = 0; i < 250; i++) line(i)].join()}'
+          '${bookmarked('source', 'The source section')}',
+          footnotes:
+              '<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>'
+              '<w:hyperlink w:anchor="source"><w:r><w:t xml:space="preserve"> See source</w:t></w:r></w:hyperlink>'
+              '</w:p></w:footnote>',
+        ),
+      );
+      await pumpView(tester, controller);
+      await tester.tap(find.text('1').first);
+      await tester.pumpAndSettle();
+      final inSheet = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.textContaining('See source', findRichText: true),
+      );
+      expect(inSheet, findsOneWidget);
+      await tester.tapAt(tester.getTopLeft(inSheet) + const Offset(30, 8));
+      await settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(shows('The source section'), isTrue);
+    });
+
+    testWidgets('a broken link in a note closes the note, so the message shows', (tester) async {
+      final controller = await load(
+        tester,
+        buildDocx(
+          '<w:p><w:r><w:t>Claim</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>',
+          footnotes:
+              '<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>'
+              '<w:hyperlink w:anchor="missing"><w:r><w:t xml:space="preserve"> Broken source</w:t></w:r></w:hyperlink>'
+              '</w:p></w:footnote>',
+        ),
+      );
+      await pumpView(tester, controller);
+      await tester.tap(find.text('1').first);
+      await tester.pumpAndSettle();
+      final inSheet = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.textContaining('Broken source', findRichText: true),
+      );
+      expect(inSheet, findsOneWidget);
+      await tester.tapAt(tester.getTopLeft(inSheet) + const Offset(30, 8));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text("Couldn't open this link."), findsOneWidget);
+    });
+
+    testWidgets("Word's built-in _top and _bottom anchors jump to the start and end", (tester) async {
+      final controller = await load(
+        tester,
+        buildDocx(
+          '<w:p><w:r><w:t>The very start</w:t></w:r></w:p>'
+          '${internalLink('_Bottom', 'To the end')}'
+          '${[for (var i = 0; i < 250; i++) line(i)].join()}'
+          '${internalLink('_top', 'Back to top')}'
+          '<w:p><w:r><w:t>The very end</w:t></w:r></w:p>',
+        ),
+      );
+      await pumpView(tester, controller);
+      expect(shows('The very end'), isFalse);
+      await tapStart(tester, 'To the end');
+      await settle(tester);
+      expect(shows('The very end'), isTrue);
+      expect(find.text("Couldn't open this link."), findsNothing);
+      await tapStart(tester, 'Back to top');
+      await settle(tester);
+      expect(shows('The very start'), isTrue);
+      expect(find.text("Couldn't open this link."), findsNothing);
+    });
+
+    testWidgets('on pages, a bookmark after a page break inside a paragraph shows its own page', (tester) async {
+      String pageBreak() => '<w:r><w:br w:type="page"/></w:r>';
+      final controller = await load(
+        tester,
+        buildDocx(
+          '${internalLink('landing', 'Jump')}'
+          '<w:p><w:r><w:t>Before the break</w:t></w:r>${pageBreak()}'
+          '<w:bookmarkStart w:id="3" w:name="landing"/><w:r><w:t>Landing</w:t></w:r>${pageBreak()}'
+          '<w:r><w:t>Third page</w:t></w:r>${pageBreak()}<w:r><w:t>Fourth page</w:t></w:r></w:p>',
+        ),
+      );
+      controller.viewMode = WordViewMode.paged;
+      await pumpView(tester, controller);
+      await tester.pump();
+      expect(controller.pageCount, 4);
+      expect(controller.location.value.current, 1);
+      await tapStart(tester, 'Jump');
+      await settle(tester);
+      expect(controller.location.value.current, 2);
+    });
+  });
 }

@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:universal_document_viewer/src/markdown/markdown_anchors.dart';
 import 'package:universal_document_viewer/src/markdown/markdown_highlighter.dart';
 import 'package:universal_document_viewer/src/markdown/markdown_preview.dart';
 import 'package:universal_document_viewer/src/markdown/markdown_source_view.dart';
@@ -323,5 +326,258 @@ final x = 1;
     expect(find.textContaining('Heading', findRichText: true), findsOneWidget);
     expect(find.byIcon(Icons.check_box_rounded), findsOneWidget);
     expect(find.byIcon(Icons.check_box_outline_blank_rounded), findsWidgets);
+  });
+
+  group('anchors', () {
+    test('GitHub-style slugs: lower case, punctuation dropped, repeats numbered', () {
+      expect(markdownSlug('Hello, World!'), 'hello-world');
+      expect(markdownSlug('C# & C++ (2024)'), 'c--c-2024');
+      expect(markdownSlug('snake_case and-dash'), 'snake_case-and-dash');
+      expect(markdownSlug('Ünïcode Wörds'), 'ünïcode-wörds');
+      final slugger = MarkdownSlugger();
+      expect(
+        [
+          for (final t in ['Intro', 'Intro', 'Intro-1', 'Intro']) slugger.slug(t),
+        ],
+        ['intro', 'intro-1', 'intro-1-1', 'intro-2'],
+      );
+    });
+
+    test('each space in a heading is a dash in its slug, as on GitHub', () {
+      final nodes = md.Document(extensionSet: md.ExtensionSet.gitHubFlavored).parseInline(' Foo  Bar ');
+      expect(markdownPlainText(nodes), 'Foo Bar');
+      expect(markdownSlug(markdownPlainText(nodes, collapseWhitespace: false)), 'foo--bar');
+    });
+
+    test('a link anchor is matched percent-decoded and in any case', () {
+      expect(normalizeMarkdownAnchor('#My%20Heading'), 'my heading');
+      expect(normalizeMarkdownAnchor('#user-content-Setup'), 'setup');
+      expect(normalizeMarkdownAnchor('#bad%zz'), 'bad%zz');
+    });
+
+    test('plain text drops inline markup', () {
+      expect(
+        markdownInlinePlainText('**Setup** [docs](x) `code` ![alt text](i.png) <b>bold</b> _em_'),
+        'Setup docs code alt text bold em',
+      );
+      expect(markdownInlinePlainText('Use `<div>` tags'), 'Use <div> tags');
+    });
+  });
+
+  group('links in the preview', () {
+    /// Taps the link whose text is [label] by calling its recognizer: a
+    /// selection area over the preview would take a synthetic tap.
+    void tapLink(WidgetTester tester, String label) {
+      TapGestureRecognizer? findLink(InlineSpan span) {
+        if (span is! TextSpan) return null;
+        final recognizer = span.recognizer;
+        if (recognizer is TapGestureRecognizer && span.toPlainText() == label) return recognizer;
+        for (final child in span.children ?? const <InlineSpan>[]) {
+          final found = findLink(child);
+          if (found != null) return found;
+        }
+        return null;
+      }
+
+      for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+        final found = findLink(rich.text);
+        if (found != null) return found.onTap!();
+      }
+      fail('no link "$label"');
+    }
+
+    Future<ScrollController> pumpPreview(WidgetTester tester, List<String> lines) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownPreview(lines: lines, baseDirectory: null, fontSize: 16, controller: controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      return controller;
+    }
+
+    List<String> filler(int count) => [
+      for (var i = 0; i < count; i++) ...['Paragraph $i of filler text.', ''],
+    ];
+
+    testWidgets('a #heading link scrolls the preview to that heading', (tester) async {
+      final controller = await pumpPreview(tester, [
+        // The second heading's slug repeats the first's, so it gets `-1`.
+        '[Jump](#Far-Away-Section-1)',
+        '',
+        ...filler(200),
+        '## Far Away: Section!',
+        '',
+        '## Far away section',
+        '',
+        ...filler(50),
+      ]);
+      expect(find.textContaining('Far away section', findRichText: true), findsNothing);
+      tapLink(tester, 'Jump');
+      await tester.pumpAndSettle();
+      expect(controller.offset, greaterThan(0));
+      expect(find.textContaining('Far away section', findRichText: true).hitTestable(), findsOneWidget);
+      // Brought to the top: the heading above it is scrolled past.
+      expect(find.textContaining('Far Away: Section!', findRichText: true).hitTestable(), findsNothing);
+    });
+
+    testWidgets('an unknown anchor or a relative file link tells the reader', (tester) async {
+      await pumpPreview(tester, ['[Nowhere](#missing) and [Other](other.md)']);
+      tapLink(tester, 'Nowhere');
+      await tester.pump();
+      expect(find.text("Couldn't open this link."), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold))).removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      tapLink(tester, 'Other');
+      await tester.pump();
+      expect(find.text("Couldn't open this link."), findsOneWidget);
+    });
+
+    testWidgets('a footnote reference scrolls to the footnote, and its backref back', (tester) async {
+      final controller = await pumpPreview(tester, [
+        'Claim[^note].',
+        '',
+        for (var i = 0; i < 200; i++) ...['Paragraph $i of filler text.', ''],
+        '[^note]: The footnote text.',
+      ]);
+      expect(find.textContaining('The footnote text', findRichText: true), findsNothing);
+      tapLink(tester, '1');
+      await tester.pumpAndSettle();
+      expect(controller.offset, greaterThan(0));
+      expect(find.textContaining('The footnote text', findRichText: true).hitTestable(), findsOneWidget);
+
+      tapLink(tester, '↩');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Claim', findRichText: true).hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('an image inside a link is tappable', (tester) async {
+      await pumpPreview(tester, ['[![badge](b.png)](#missing)']);
+      await tester.tap(find.byIcon(Icons.image_not_supported_outlined));
+      await tester.pump();
+      expect(find.text("Couldn't open this link."), findsOneWidget);
+    });
+
+    testWidgets('choosing an outline entry in Preview scrolls the preview and stays there', (tester) async {
+      final c = MarkdownController();
+      addTearDown(c.dispose);
+      await c.loadBytes(
+        Uint8List.fromList(
+          utf8.encode(
+            [
+              '# Top',
+              '',
+              for (var i = 0; i < 200; i++) ...['Paragraph $i of filler text.', ''],
+              'Last part',
+              '---',
+              'end',
+            ].join('\n'),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MarkdownView(controller: c)),
+        ),
+      );
+      await tester.pump();
+      final outline = await c.outline();
+      expect(outline.map((e) => e.title), ['Top', 'Last part']);
+      c.goToOutlineEntry(outline.last);
+      await tester.pumpAndSettle();
+      expect(c.viewMode.value, MarkdownViewMode.preview);
+      expect(find.textContaining('Last part', findRichText: true).hitTestable(), findsOneWidget);
+    });
+
+    Future<MarkdownController> showView(WidgetTester tester, List<String> lines) async {
+      final c = MarkdownController();
+      addTearDown(c.dispose);
+      await c.loadBytes(Uint8List.fromList(utf8.encode(lines.join('\n'))));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MarkdownView(controller: c)),
+        ),
+      );
+      await tester.pump();
+      return c;
+    }
+
+    testWidgets('an outline entry finds its heading among titles differing only in case', (tester) async {
+      final c = await showView(tester, [
+        '## Notes',
+        '',
+        'First body',
+        '',
+        ...filler(100),
+        '## NOTES',
+        '',
+        'Second body',
+        '',
+        ...filler(100),
+        '## notes',
+        '',
+        'Third body',
+        '',
+        ...filler(100),
+      ]);
+      final outline = await c.outline();
+      expect(outline.map((e) => e.title), ['Notes', 'NOTES', 'notes']);
+      c.goToOutlineEntry(outline.last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Third body', findRichText: true).hitTestable(), findsOneWidget);
+      c.goToOutlineEntry(outline[1]);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Second body', findRichText: true).hitTestable(), findsOneWidget);
+      expect(find.textContaining('Third body', findRichText: true).hitTestable(), findsNothing);
+    });
+
+    testWidgets('an outline entry skips a same-titled heading nested in a list', (tester) async {
+      final c = await showView(tester, [
+        '- ## Notes',
+        '',
+        'Nested body',
+        '',
+        ...filler(100),
+        '## Notes',
+        '',
+        'Top body',
+        '',
+        ...filler(100),
+      ]);
+      final outline = await c.outline();
+      expect(outline.map((e) => e.title), ['Notes']);
+      c.goToOutlineEntry(outline.single);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Top body', findRichText: true).hitTestable(), findsOneWidget);
+      expect(find.textContaining('Nested body', findRichText: true).hitTestable(), findsNothing);
+    });
+
+    testWidgets('YAML front matter is not shown; a leading thematic break is', (tester) async {
+      await pumpPreview(tester, ['---', 'title: Hidden', '---', '# Doc']);
+      expect(find.textContaining('Hidden', findRichText: true), findsNothing);
+      expect(find.textContaining('Doc', findRichText: true), findsOneWidget);
+
+      await pumpPreview(tester, ['---', 'Intro', '---', '# Doc']);
+      expect(find.textContaining('Intro', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('a link to a heading with a double space uses a double dash', (tester) async {
+      final controller = await pumpPreview(tester, [
+        '[Jump](#foo--bar)',
+        '',
+        ...filler(200),
+        '## Foo  Bar',
+        '',
+        ...filler(50),
+      ]);
+      tapLink(tester, 'Jump');
+      await tester.pumpAndSettle();
+      expect(controller.offset, greaterThan(0));
+      expect(find.textContaining('Foo', findRichText: true).hitTestable(), findsOneWidget);
+    });
   });
 }

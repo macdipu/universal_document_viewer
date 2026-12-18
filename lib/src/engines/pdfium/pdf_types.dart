@@ -106,10 +106,11 @@ class PdfTextMatch {
 /// A bookmark: one line of the PDF's table of contents.
 class PdfOutlineEntry {
   /// A bookmark [title] at nesting [level] (0 for top level), pointing at
-  /// [page] (0-based), or at none when it only groups others.
-  const PdfOutlineEntry({required this.title, required this.level, this.page});
+  /// [page] (0-based), or at none when it only groups others; [pagePoint]
+  /// is the spot on the page, when the bookmark names one.
+  const PdfOutlineEntry({required this.title, required this.level, this.page, this.pagePoint});
 
-  /// What the bookmark says.
+  /// What the bookmark says; empty when it has no title.
   final String title;
 
   /// 0 for a top-level bookmark, 1 for its children, and so on.
@@ -118,12 +119,19 @@ class PdfOutlineEntry {
   /// 0-based page it leads to; null when it leads nowhere (a heading that
   /// only holds others).
   final int? page;
+
+  /// The spot on [page] it leads to, in the page's PDF coordinates (origin
+  /// bottom-left, before rotation and cropping); a coordinate the bookmark
+  /// leaves out is NaN. Null when it names no spot (the top of the page).
+  /// [PdfiumDocument.topOf] turns it into a place on the displayed page.
+  final Offset? pagePoint;
 }
 
 /// A link on a page: a web address, or a page in this document.
 class PdfLink {
-  /// A link covering [rects], to [url] and/or [page].
-  const PdfLink({required this.rects, this.url, this.page});
+  /// A link covering [rects], to [url] and/or [page]; [pagePoint] is the
+  /// spot on the page, when the link names one.
+  const PdfLink({required this.rects, this.url, this.page, this.pagePoint});
 
   /// The tappable areas, in page points from the top-left (rotation
   /// applied).
@@ -132,6 +140,13 @@ class PdfLink {
   /// The web address; null for a link to a page in this document.
   final String? url;
 
-  /// 0-based target page; null for a web link.
+  /// 0-based target page; null for a web link, and for a link to a page the
+  /// document doesn't have (then [url] is null too).
   final int? page;
+
+  /// The spot on [page] it leads to, in the page's PDF coordinates (origin
+  /// bottom-left, before rotation and cropping); a coordinate the link
+  /// leaves out is NaN. Null when it names no spot (the top of the page).
+  /// [PdfiumDocument.topOf] turns it into a place on the displayed page.
+  final Offset? pagePoint;
 }

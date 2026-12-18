@@ -642,6 +642,38 @@ class WordStyles {
     });
   }
 
+  /// The outline level (0 for level 1) of Word's built-in heading styles,
+  /// for a paragraph in style [id] (null: the default style) whose styles
+  /// set no `w:outlineLvl`: a style with id `Heading1`..`Heading9` or name
+  /// `heading 1`..`heading 9` (any case), or one based on such a style.
+  /// Null when it isn't one.
+  int? headingLevel(String? id) {
+    int? levelOf(String? text, RegExp pattern) => switch (pattern.firstMatch(text ?? '')) {
+      final match? => int.parse(match.group(1)!) - 1,
+      null => null,
+    };
+    final idPattern = RegExp(r'^heading\s*([1-9])$', caseSensitive: false);
+    final namePattern = RegExp(r'^heading\s+([1-9])$', caseSensitive: false);
+    final key = id ?? _defaultParagraphStyle;
+    if (levelOf(key, idPattern) case final level?) return level;
+    if (key == null || !_styles.containsKey(key)) return null;
+    for (final style in _chain(key).reversed) {
+      final level =
+          levelOf(wAttr(style, 'styleId'), idPattern) ?? levelOf(wAttr(wChild(style, 'name'), 'val'), namePattern);
+      if (level != null) return level;
+    }
+    return null;
+  }
+
+  /// Whether style [id] is one of Word's table of contents entry styles
+  /// (id `TOC1`..`TOC9` or name `toc 1`..`toc 9`, any case).
+  bool isTableOfContents(String? id) {
+    if (id == null) return false;
+    final pattern = RegExp(r'^toc\s*[1-9]$', caseSensitive: false);
+    if (pattern.hasMatch(id)) return true;
+    return pattern.hasMatch(wAttr(wChild(_styles[id], 'name'), 'val') ?? '');
+  }
+
   /// A character style's run properties; empty for none or unknown ids
   /// (falling back to a paragraph style here would be wrong).
   RunProps characterStyle(String? id) {

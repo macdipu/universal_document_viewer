@@ -31,6 +31,7 @@ class MarkdownView extends StatefulWidget {
 class _MarkdownViewState extends State<MarkdownView> {
   final _preview = ScrollController();
   final _source = ScrollController();
+  final _navigator = MarkdownPreviewNavigator();
 
   late double _ratio = widget.controller.initialRatio;
   bool _syncing = false;
@@ -45,6 +46,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     _source.addListener(() => _onScroll(_source));
     c.viewMode.addListener(_restoreAfterLayout);
     c.lineJumper = _jumpToLine;
+    c.previewHeadingRevealer = _navigator.revealHeading;
     _restoreAfterLayout();
   }
 
@@ -54,8 +56,10 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (old.controller == c) return;
     old.controller.viewMode.removeListener(_restoreAfterLayout);
     old.controller.lineJumper = null;
+    old.controller.previewHeadingRevealer = null;
     c.viewMode.addListener(_restoreAfterLayout);
     c.lineJumper = _jumpToLine;
+    c.previewHeadingRevealer = _navigator.revealHeading;
     _ratio = c.initialRatio;
     _restoreAfterLayout();
   }
@@ -64,6 +68,7 @@ class _MarkdownViewState extends State<MarkdownView> {
   void dispose() {
     c.viewMode.removeListener(_restoreAfterLayout);
     if (c.lineJumper == _jumpToLine) c.lineJumper = null;
+    if (c.previewHeadingRevealer == _navigator.revealHeading) c.previewHeadingRevealer = null;
     _preview.dispose();
     _source.dispose();
     super.dispose();
@@ -131,6 +136,7 @@ class _MarkdownViewState extends State<MarkdownView> {
           fontSize: fontSize,
           controller: _preview,
           selectionController: c,
+          navigator: _navigator,
         );
         Widget source() => MarkdownSourceView(lines: lines, search: c, fontSize: fontSize, controller: _source);
         return switch (c.viewMode.value) {

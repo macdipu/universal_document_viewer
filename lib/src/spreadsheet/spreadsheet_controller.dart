@@ -463,9 +463,11 @@ class SpreadsheetController extends DocumentController {
   bool isGoToTarget(int row, int column) => _target?.row == row && _target?.column == column;
 
   /// Goes to what [reference] names: a cell on this sheet (`D120`), a cell
-  /// on another (`Sheet2!B3`, `'My Sheet'!B3`), or a sheet by name. Sheet
-  /// names match in any case. The cell is scrolled to the top left and
-  /// marked ([goToTarget]). False when there's no such cell or sheet.
+  /// on another (`Sheet2!B3`, `'My Sheet'!B3`), a whole column or row
+  /// (`C:C`, `5:5`), a defined name (`SalesTotal`), or a sheet by name.
+  /// Sheet and defined names match in any case. The (first) cell is
+  /// scrolled to the top left and marked ([goToTarget]). False when there's
+  /// no such cell, name or visible sheet.
   bool goToCell(String reference) {
     final text = reference.trim();
     if (text.isEmpty) return false;
@@ -474,10 +476,10 @@ class SpreadsheetController extends DocumentController {
       switchSheet(sheetOnly);
       return true;
     }
-    final place = _locate(text, ignoreCase: true);
+    final place = _locateArea(text) ?? _locateDefinedName(text);
     if (place == null) return false;
-    _goToPlace(place.$1, place.$2);
-    _target = place.$2;
+    _goToPlace(place.sheet, place.cell);
+    _target = place.cell;
     notifyListeners();
     return true;
   }
@@ -561,7 +563,7 @@ class SpreadsheetController extends DocumentController {
               for (final sheet in workbook.sheets)
                 if (sheet.visibility == SheetVisibility.visible) sheet,
             ];
-            _setSheets(visible.isEmpty ? workbook.sheets : visible);
+            _setSheets(visible.isEmpty ? workbook.sheets : visible, workbook: workbook);
             _hiddenSheetNames = visible.isEmpty
                 ? const []
                 : [
@@ -583,7 +585,7 @@ class SpreadsheetController extends DocumentController {
         final delimiter = _tabSeparated ? '\t' : null;
         final workbook = await Isolate.run(() => CsvReader.read(decodeTextBytes(bytes), delimiter: delimiter));
         if (isDisposed) return;
-        _setSheets(workbook.sheets);
+        _setSheets(workbook.sheets, workbook: workbook);
         _hiddenSheetNames = const [];
       }
     } catch (_) {
@@ -594,8 +596,10 @@ class SpreadsheetController extends DocumentController {
     markReady();
   }
 
-  void _setSheets(List<Worksheet> sheets) {
+  void _setSheets(List<Worksheet> sheets, {required Workbook workbook}) {
     _sheets = sheets;
+    _definedNames = workbook.definedNames;
+    _workbookSheetNames = workbook.sheetNames;
     _fittedRowHeights.clear();
     _columnWidthOverrides.clear();
     _activeSheet = _initialSheetIndex < sheets.length ? _initialSheetIndex : 0;
@@ -918,42 +922,185 @@ class SpreadsheetController extends DocumentController {
     _goToMatch(_matches[_currentMatch]);
   }
 
-  /// Follows a link to a place in the workbook: `Sheet2!B3`,
-  /// `'My Sheet'!B3:C4` or `B3` (this sheet). Switches sheet if needed, then
-  /// scrolls there once the sheet is on screen. Returns false when the
-  /// place isn't a visible sheet's cell (e.g. a defined name).
+  /// Follows a link to a place in the workbook: a cell (`Sheet2!B3`,
+  /// `'My Sheet'!$B$3`, or `B3` on this sheet), a range (`Sheet2!B3:C4`),
+  /// a whole column or row (`Sheet2!A:A`, `Sheet2!1:1`) or a defined name
+  /// (`SalesTotal`). A leading `#` is ignored; sheet and defined names match
+  /// in any case, as in Excel. Switches sheet if needed, selects the place
+  /// (the part of it inside the sheet's data; nothing when it starts past
+  /// the data) and scrolls there once the sheet is on screen. Returns false when the
+  /// place isn't on a visible sheet (a hidden sheet, a missing sheet or
+  /// name, or a name for a formula).
   bool openInternalLink(String location) {
-    final place = _locate(location, ignoreCase: false);
+    var text = location.trim();
+    if (text.startsWith('#')) text = text.substring(1);
+    final place = _locateArea(text) ?? _locateDefinedName(text);
     if (place == null) return false;
-    _goToPlace(place.$1, place.$2);
+    _goToPlace(place.sheet, place.cell);
+    // The grid ends with the sheet's data, and jumpToCell scrolls only as far
+    // as that: a place whose top left is past it is gone to but not selected
+    // (select would move it onto the last data cell). A range, row or column
+    // that starts inside the data selects its part inside.
+    final inData = place.cell.row < currentRows.length && place.cell.column < columnCount;
+    select(inData ? place.selection : null);
     return true;
   }
 
-  /// A place in the workbook -> (sheet index, cell); null when it isn't one.
-  /// The sheet part is optional (this sheet) and must end in `!`; a range
-  /// gives its first cell.
-  (int, CellMatch)? _locate(String location, {required bool ignoreCase}) {
+  List<DefinedName> _definedNames = const [];
+
+  /// Every sheet's name in workbook order, hidden ones included: a defined
+  /// name's [DefinedName.sheetIndex] counts these.
+  List<String> _workbookSheetNames = const [];
+
+  /// A place in the workbook -> its sheet index, first cell and selection;
+  /// null when it isn't one. The sheet part is optional (this sheet), must
+  /// end in `!` and matches in any case. A cell, a range, a whole column
+  /// (`A:C`) or a whole row (`2:4`), each part optionally `$`-fixed.
+  ({int sheet, CellMatch cell, GridSelection selection})? _locateArea(String location) {
     final match = _place.firstMatch(location.trim());
     if (match == null) return null;
-    final sheetName = match.group(1)?.replaceAll("''", "'") ?? match.group(2);
-    var column = 0;
-    for (final unit in match.group(3)!.toUpperCase().codeUnits) {
-      column = column * 26 + (unit - 0x40);
+    final sheetName = match.group(1)?.replaceAll("''", "'") ?? match.group(2)?.trim();
+    final index = sheetName == null ? _activeSheet : _sheetIndexNamed(sheetName);
+    if (index == null || index >= _sheets.length) return null;
+    int? columnOf(String? letters) {
+      if (letters == null) return null;
+      var column = 0;
+      for (final unit in letters.toUpperCase().codeUnits) {
+        column = column * 26 + (unit - 0x40);
+      }
+      return column >= 1 && column <= _maxColumn ? column - 1 : null;
     }
-    final row = int.parse(match.group(4)!);
-    if (row < 1 || row > 1048576 || column > 16384) return null;
-    final index = sheetName == null
-        ? _activeSheet
-        : ignoreCase
-        ? _sheetIndexNamed(sheetName) ?? -1
-        : _sheets.indexWhere((sheet) => sheet.name == sheetName);
-    if (index < 0) return null;
-    return (index, CellMatch(row: row - 1, column: column - 1));
+
+    int? rowOf(String? digits) {
+      final row = digits == null ? null : int.tryParse(digits);
+      return row != null && row >= 1 && row <= _maxRow ? row - 1 : null;
+    }
+
+    if (match.group(3) != null) {
+      final row = rowOf(match.group(4));
+      final column = columnOf(match.group(3));
+      if (row == null || column == null) return null;
+      if (match.group(5) == null) {
+        return (sheet: index, cell: CellMatch(row: row, column: column), selection: GridSelection.cell(row, column));
+      }
+      final lastRow = rowOf(match.group(6));
+      final lastColumn = columnOf(match.group(5));
+      if (lastRow == null || lastColumn == null) return null;
+      final top = math.min(row, lastRow);
+      final left = math.min(column, lastColumn);
+      // The active cell is the range's top left, as Excel selects it.
+      return (
+        sheet: index,
+        cell: CellMatch(row: top, column: left),
+        selection: GridSelection.range(
+          anchorRow: math.max(row, lastRow),
+          anchorColumn: math.max(column, lastColumn),
+          activeRow: top,
+          activeColumn: left,
+        ),
+      );
+    }
+    if (match.group(7) != null) {
+      final first = columnOf(match.group(7));
+      final last = columnOf(match.group(8));
+      if (first == null || last == null) return null;
+      final left = math.min(first, last);
+      return (
+        sheet: index,
+        cell: CellMatch(row: 0, column: left),
+        selection: first == last
+            ? GridSelection.column(left)
+            : GridSelection.range(
+                anchorRow: _maxRow - 1,
+                anchorColumn: math.max(first, last),
+                activeRow: 0,
+                activeColumn: left,
+              ),
+      );
+    }
+    final first = rowOf(match.group(9));
+    final last = rowOf(match.group(10));
+    if (first == null || last == null) return null;
+    final top = math.min(first, last);
+    return (
+      sheet: index,
+      cell: CellMatch(row: top, column: 0),
+      selection: first == last
+          ? GridSelection.row(top)
+          : GridSelection.range(
+              anchorRow: math.max(first, last),
+              anchorColumn: _maxColumn - 1,
+              activeRow: top,
+              activeColumn: 0,
+            ),
+    );
   }
 
+  /// Excel's last row and column, counted from 1.
+  static const _maxRow = 1048576;
+  static const _maxColumn = 16384;
+
   static final _place = RegExp(
-    r"^(?:(?:'((?:[^']|'')+)'|([^!']+))!)?\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?[A-Za-z]{1,3}\$?\d+)?$",
+    r"^(?:(?:'((?:[^']|'')+)'|([^!']+))!)?"
+    r'(?:\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?'
+    r'|\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})'
+    r'|\$?(\d+):\$?(\d+))$',
   );
+
+  /// A defined name (`SalesTotal`, or `Sheet1!LocalName` for one scoped to
+  /// a sheet) -> the place it refers to, as [_locateArea] gives it. A name
+  /// scoped to the sheet on screen wins over a workbook-wide one. Hidden
+  /// and Excel's own (`_xlnm.`) names don't count; a name for several
+  /// areas gives its first; one for a constant or formula gives null.
+  ({int sheet, CellMatch cell, GridSelection selection})? _locateDefinedName(String text) {
+    if (_definedNames.isEmpty) return null;
+    final match = _qualifiedName.firstMatch(text.trim());
+    if (match == null) return null;
+    final scopeName = (match.group(1)?.replaceAll("''", "'") ?? match.group(2)?.trim())?.toLowerCase();
+    final name = match.group(3)!.toLowerCase();
+    final activeName = currentSheet?.name.toLowerCase();
+    String? found;
+    for (final defined in _definedNames) {
+      if (defined.hidden || defined.isBuiltIn || defined.name.toLowerCase() != name) continue;
+      final scope = defined.sheetIndex;
+      final scopeSheet = scope != null && scope < _workbookSheetNames.length
+          ? _workbookSheetNames[scope].toLowerCase()
+          : null;
+      if (scopeName != null) {
+        if (scopeSheet == scopeName) found = defined.refersTo;
+      } else if (scope == null) {
+        found ??= defined.refersTo;
+      } else if (scopeSheet == activeName) {
+        found = defined.refersTo;
+        break;
+      }
+    }
+    return found == null ? null : _locateArea(_firstArea(found));
+  }
+
+  // As Excel allows: a letter (any script), `_` or `\` first, then letters,
+  // digits, `_`, `.`, `?` and `\`.
+  static final _qualifiedName = RegExp(
+    r"^(?:(?:'((?:[^']|'')+)'|([^!']+))!)?([\p{L}_\\][\p{L}\p{M}\p{N}_.?\\]*)$",
+    unicode: true,
+  );
+
+  /// `(Sheet1!$A$1,Sheet1!$C$3)` -> `Sheet1!$A$1`: a multi-area name's
+  /// first area (commas inside a quoted sheet name don't split).
+  static String _firstArea(String refersTo) {
+    var text = refersTo.trim();
+    if (text.startsWith('(') && text.endsWith(')')) text = text.substring(1, text.length - 1);
+    var quoted = false;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (char == "'") {
+        quoted = !quoted;
+      } else if (char == ',' && !quoted) {
+        return text.substring(0, i).trim();
+      }
+    }
+    return text;
+  }
 
   void _goToPlace(int index, CellMatch cell) {
     if (index != _activeSheet) {

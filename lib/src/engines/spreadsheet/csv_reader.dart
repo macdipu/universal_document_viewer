@@ -10,16 +10,53 @@ import 'workbook.dart';
 ///   (spreadsheets saved in locales that use `,` for decimals write `;`).
 /// - Fields that are plain numbers become numbers (so a selection can sum
 ///   them) but keep their written form on screen: `007` stays `007`.
+/// - A field that is only a web address (`https://...`, `www....`) or an
+///   e-mail address becomes a link ([Worksheet.hyperlinks]), up to a limit.
 abstract final class CsvReader {
   /// Parses [text] into a workbook with one sheet named [sheetName].
   /// [delimiter] overrides detection.
   static Workbook read(String text, {String sheetName = 'Sheet1', String? delimiter}) {
     if (text.startsWith('﻿')) text = text.substring(1);
     final separator = delimiter ?? detectDelimiter(text);
-    final rows = <List<SheetCell?>>[
-      for (final record in parse(text, delimiter: separator)) [for (final field in record) _cell(field)],
-    ];
-    return Workbook([Worksheet(name: sheetName, rows: rows)]);
+    final hyperlinks = <CellAddress, String>{};
+    final rows = <List<SheetCell?>>[];
+    for (final record in parse(text, delimiter: separator)) {
+      final row = <SheetCell?>[];
+      for (final field in record) {
+        final link = hyperlinks.length < _maxLinkedCells ? _linkOf(field) : null;
+        if (link != null) {
+          hyperlinks[(row: rows.length, column: row.length)] = link;
+        }
+        row.add(_cell(field));
+      }
+      rows.add(row);
+    }
+    return Workbook([Worksheet(name: sheetName, rows: rows, hyperlinks: hyperlinks)]);
+  }
+
+  /// Cells a file's links may cover in all; later address cells stay
+  /// plain text.
+  static const _maxLinkedCells = 100000;
+
+  static final _webAddress = RegExp(r'^(?:https?://|www\.)[^\s"<>]+$', caseSensitive: false);
+  // The domain's labels hold no dot, so each dot splits them one way only
+  // (no backtracking over long dotted fields), and it ends in a top-level
+  // domain of letters: "100@1.25" is a number, not an address. The shape
+  // normalizeExternalLink accepts, less the characters a field's quoting uses.
+  static final _emailAddress = RegExp(r'^[^\s@/:"<>]+@[^\s@/:"<>.]+(?:\.[^\s@/:"<>.]+)*\.[A-Za-z]{2,}$');
+
+  /// A field that is nothing but a web address (`https://...`, `www.`...)
+  /// or an e-mail address -> the link it opens; null for anything else.
+  static String? _linkOf(String field) {
+    // Cheap first: most fields can't be an address.
+    if (field.length < 5 || field.length > 2048) return null;
+    final first = field.codeUnitAt(0) | 0x20;
+    final maybeWeb = first == 0x68 /* h */ || first == 0x77 /* w */ || field.codeUnitAt(0) <= 0x20;
+    if (!maybeWeb && !field.contains('@')) return null;
+    final text = field.trim();
+    if (_webAddress.hasMatch(text)) return text.toLowerCase().startsWith('www.') ? 'https://$text' : text;
+    if (_emailAddress.hasMatch(text)) return 'mailto:$text';
+    return null;
   }
 
   /// The records in [text], each a list of fields.

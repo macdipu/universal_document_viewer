@@ -1,10 +1,14 @@
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../common/document_links.dart';
 import '../common/document_selection_area.dart';
 import '../common/document_viewer_theme.dart';
+import '../common/link_spans.dart';
 import '../common/match_spans.dart';
 import 'plain_text_controller.dart';
 import 'text_line_metrics.dart';
+import 'text_links.dart';
 
 /// Shows a [PlainTextController]'s document as scrolling lines.
 ///
@@ -13,15 +17,23 @@ import 'text_line_metrics.dart';
 /// highlighted, the current one apart from the rest. Reopens at
 /// [PlainTextController.initialScrollOffset] and reports scrolling back to
 /// the controller.
+///
+/// Web and e-mail addresses in the text (`https://...`, `www....`,
+/// `mailto:...`, `name@example.com`) are drawn as links and open outside
+/// the app when tapped, unless [detectLinks] is false.
 class PlainTextView extends StatefulWidget {
   /// Shows [controller]'s document, at [fontSize] before zoom.
-  const PlainTextView({super.key, required this.controller, this.fontSize = 16});
+  const PlainTextView({super.key, required this.controller, this.fontSize = 16, this.detectLinks = true});
 
   /// The document to show.
   final PlainTextController controller;
 
   /// The text size at zoom 1, in logical pixels.
   final double fontSize;
+
+  /// Whether addresses in the text are tappable links. Only lines on
+  /// screen are scanned, and very long lines are left as plain text.
+  final bool detectLinks;
 
   @override
   State<PlainTextView> createState() => _PlainTextViewState();
@@ -129,6 +141,7 @@ class _PlainTextViewState extends State<PlainTextView> {
                       fontSize: fontSize,
                       wrap: wrap,
                       highlightQuery: query,
+                      detectLinks: widget.detectLinks,
                       currentMatchStart: current?.line == index ? current!.start : null,
                     ),
                   ),
@@ -142,11 +155,15 @@ class _PlainTextViewState extends State<PlainTextView> {
   }
 }
 
-class _TextLine extends StatelessWidget {
+/// One line. When it finds addresses in its text it owns their tap
+/// recognizers, made once per text and disposed when the text changes or
+/// the line leaves the screen.
+class _TextLine extends StatefulWidget {
   final String text;
   final double fontSize;
   final bool wrap;
   final String highlightQuery;
+  final bool detectLinks;
 
   /// Where the search's current match starts, when it's on this line: that
   /// occurrence stands out from the others.
@@ -157,6 +174,7 @@ class _TextLine extends StatelessWidget {
     required this.fontSize,
     required this.wrap,
     required this.highlightQuery,
+    required this.detectLinks,
     this.currentMatchStart,
   });
 
@@ -170,20 +188,101 @@ class _TextLine extends StatelessWidget {
       TextStyle(fontSize: fontSize, height: lineHeight, color: Theme.of(context).colorScheme.onSurface);
 
   @override
+  State<_TextLine> createState() => _TextLineState();
+}
+
+class _TextLineState extends State<_TextLine> {
+  /// The line's addresses, each with its recognizer.
+  List<(TextLink, TapGestureRecognizer)> _links = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _findLinks();
+  }
+
+  @override
+  void didUpdateWidget(_TextLine oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text || oldWidget.detectLinks != widget.detectLinks) _findLinks();
+  }
+
+  void _findLinks() {
+    _disposeLinks();
+    if (!widget.detectLinks) return;
+    _links = [
+      for (final link in findTextLinks(widget.text))
+        (link, TapGestureRecognizer()..onTap = () => openExternalLink(context, link.target)),
+    ];
+  }
+
+  void _disposeLinks() {
+    for (final (_, recognizer) in _links) {
+      recognizer.dispose();
+    }
+    _links = const [];
+  }
+
+  @override
+  void dispose() {
+    _disposeLinks();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final style = styleFor(context, fontSize);
-    final content = highlightQuery.isEmpty
-        ? Text(text, style: style, softWrap: wrap, overflow: wrap ? TextOverflow.visible : TextOverflow.clip)
-        : Text.rich(
-            _highlighted(text, highlightQuery, style, context),
-            softWrap: wrap,
-            overflow: wrap ? TextOverflow.visible : TextOverflow.clip,
-          );
+    final text = widget.text;
+    final wrap = widget.wrap;
+    final query = widget.highlightQuery;
+    final style = _TextLine.styleFor(context, widget.fontSize);
+    final overflow = wrap ? TextOverflow.visible : TextOverflow.clip;
+    final Widget content;
+    if (_links.isEmpty && query.isEmpty) {
+      content = Text(text, style: style, softWrap: wrap, overflow: overflow);
+    } else if (_links.isEmpty) {
+      content = Text.rich(
+        TextSpan(
+          style: style,
+          children: matchSpans(text, query, DocumentViewerTheme.of(context), currentStart: widget.currentMatchStart),
+        ),
+        softWrap: wrap,
+        overflow: overflow,
+      );
+    } else {
+      final linkStyle = linkTextStyle(context);
+      content = Text.rich(
+        TextSpan(
+          style: style,
+          children: markedSpans(
+            text,
+            matches: _matches(text, query, DocumentViewerTheme.of(context)),
+            links: [
+              for (final (link, recognizer) in _links)
+                (start: link.start, end: link.end, style: linkStyle, recognizer: recognizer),
+            ],
+          ),
+        ),
+        softWrap: wrap,
+        overflow: overflow,
+      );
+    }
     return wrap ? content : SingleChildScrollView(scrollDirection: Axis.horizontal, child: content);
   }
 
-  TextSpan _highlighted(String text, String query, TextStyle style, BuildContext context) => TextSpan(
-    style: style,
-    children: matchSpans(text, query, DocumentViewerTheme.of(context), currentStart: currentMatchStart),
-  );
+  /// Every case-insensitive occurrence of [query] in [text], as
+  /// [matchSpans] marks them.
+  List<SpanMark> _matches(String text, String query, DocumentViewerTheme theme) {
+    if (query.isEmpty) return const [];
+    final lower = text.toLowerCase();
+    final needle = query.toLowerCase();
+    return [
+      for (var i = lower.indexOf(needle); i != -1; i = lower.indexOf(needle, i + needle.length))
+        (
+          start: i,
+          end: i + needle.length,
+          style: theme.matchStyle(current: i == widget.currentMatchStart),
+          recognizer: null,
+        ),
+    ];
+  }
 }

@@ -6,8 +6,8 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../common/document_links.dart';
 import '../common/document_viewer_strings.dart';
 import '../common/document_viewer_theme.dart';
 import '../engines/spreadsheet/number_format.dart';
@@ -1105,7 +1105,8 @@ class _SpreadsheetViewState extends State<SpreadsheetView> {
             selection.activeRow == row &&
             selection.activeColumn == column;
         void openDetails() => _showCellDetail(
-          context,
+          // The view's context: this cell's is gone once a link switches sheet.
+          this.context,
           address: '${columnLabel(column)}${row + 1}',
           // A formula saved without its result has no value to show.
           value: switch (data?.value) {
@@ -1321,9 +1322,10 @@ class _Merge {
 /// Full value of a cell, which the grid truncates, with Copy and,
 /// for a linked cell, Open link. A formula cell also shows its [formula]
 /// (as Excel's formula bar does, with its own Copy), and a noted cell its
-/// [comment]. Web links open outside the app (`http`,
-/// `https` and `mailto` only); a link to a place in the workbook
-/// (`#Sheet2!A1`) goes to [onOpenInternalLink].
+/// [comment]. Web links open outside the app (see [normalizeExternalLink]
+/// for which); a link to a place in the workbook (`#Sheet2!A1`) goes to
+/// [onOpenInternalLink]. A link that doesn't open says so in [context]'s
+/// [ScaffoldMessenger].
 Future<void> _showCellDetail(
   BuildContext context, {
   required String address,
@@ -1331,10 +1333,9 @@ Future<void> _showCellDetail(
   String? formula,
   CellComment? comment,
   String? link,
-  void Function(String location)? onOpenInternalLink,
+  bool Function(String location)? onOpenInternalLink,
 }) {
-  final external = link != null && !link.startsWith('#') ? Uri.tryParse(link) : null;
-  final canOpenExternal = external != null && const {'http', 'https', 'mailto'}.contains(external.scheme);
+  final canOpenExternal = link != null && normalizeExternalLink(link) != null;
   final internal = link != null && link.startsWith('#') && onOpenInternalLink != null ? link.substring(1) : null;
   return showModalBottomSheet(
     context: context,
@@ -1415,9 +1416,9 @@ Future<void> _showCellDetail(
                       onPressed: () {
                         Navigator.of(sheetContext).pop();
                         if (internal != null) {
-                          onOpenInternalLink!(internal);
+                          if (!onOpenInternalLink!(internal) && context.mounted) showLinkFailure(context);
                         } else {
-                          launchUrl(external!, mode: LaunchMode.externalApplication);
+                          openExternalLink(context, link);
                         }
                       },
                       icon: const Icon(Icons.open_in_new_rounded),

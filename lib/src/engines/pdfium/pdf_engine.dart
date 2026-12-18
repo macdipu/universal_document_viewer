@@ -371,7 +371,7 @@ class PdfiumDocument {
   }
 
   /// The document's bookmarks (its table of contents), in reading order;
-  /// empty when it has none.
+  /// empty when it has none. An untitled bookmark has an empty title.
   Future<List<PdfOutlineEntry>> outline({PdfPriority priority = PdfPriority.prefetch}) async {
     _checkOpen();
     final reply = await _Worker.instance.call(PdfiumOp.outline, [_id], priority: priority) as List<Object?>;
@@ -379,17 +379,20 @@ class PdfiumDocument {
       for (final raw in reply)
         () {
           final entry = raw! as List<Object?>;
-          final page = entry[2]! as int;
+          final page = _pageIn(entry[2]! as int);
           return PdfOutlineEntry(
             title: (entry[0]! as String).trim(),
             level: entry[1]! as int,
-            page: page >= 0 && page < pageCount ? page : null,
+            page: page,
+            pagePoint: page == null ? null : _point(entry, 3),
           );
         }(),
     ];
   }
 
-  /// Links on a page: annotations and web addresses written as text.
+  /// Links on a page: annotations and web addresses written as text. A link
+  /// to a page the document doesn't have is kept, with neither a page nor a
+  /// web address, so a tap on it can say it leads nowhere.
   Future<List<PdfLink>> links(int page, {PdfPriority priority = PdfPriority.prefetch}) async {
     _checkOpen();
     final reply = await _Worker.instance.call(PdfiumOp.links, [_id, page], priority: priority) as List<Object?>;
@@ -398,10 +401,11 @@ class PdfiumDocument {
         () {
           final link = entry! as List<Object?>;
           final rects = link[2]! as Float32List;
-          final target = link[1]! as int;
+          final target = _pageIn(link[1]! as int);
           return PdfLink(
             url: link[0] as String?,
-            page: target >= 0 ? target : null,
+            page: target,
+            pagePoint: target == null ? null : _point(link, 3),
             rects: [
               for (var i = 0; i + 3 < rects.length; i += 4)
                 ui.Rect.fromLTRB(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]),
@@ -409,6 +413,34 @@ class PdfiumDocument {
           );
         }(),
     ];
+  }
+
+  /// [page] when the document has it, else null.
+  int? _pageIn(int page) => page >= 0 && page < pageCount ? page : null;
+
+  /// The destination point the worker put at [index] of [reply], if any.
+  static ui.Offset? _point(List<Object?> reply, int index) {
+    if (reply.length <= index || reply[index] is! Float32List) return null;
+    final point = reply[index]! as Float32List;
+    return point.length < 2 ? null : ui.Offset(point[0], point[1]);
+  }
+
+  /// How far down displayed page [page] the spot [pagePoint] (a
+  /// [PdfLink.pagePoint] or [PdfOutlineEntry.pagePoint]) is, in points from
+  /// the top, kept on the page. Null when [pagePoint] doesn't say (the
+  /// coordinate that runs down the displayed page is left out) or [page] is
+  /// out of range.
+  Future<double?> topOf(int page, ui.Offset pagePoint, {PdfPriority priority = PdfPriority.visible}) async {
+    _checkOpen();
+    if (_pageIn(page) == null) return null;
+    final top = await _Worker.instance.call(PdfiumOp.top, [
+      _id,
+      page,
+      pagePoint.dx,
+      pagePoint.dy,
+    ], priority: priority) as double?;
+    if (top == null || !top.isFinite) return null;
+    return top.clamp(0.0, pageSizes[page].height);
   }
 
   /// Frees the document. The worker runs this ahead of anything queued and

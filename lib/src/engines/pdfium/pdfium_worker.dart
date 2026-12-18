@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -64,6 +65,10 @@ abstract final class PdfiumOp {
   /// Reads the document's bookmarks (its table of contents).
   static const outline = 'outline';
 
+  /// Turns a destination's point (PDF coordinates) into how far down the
+  /// displayed page it is.
+  static const top = 'top';
+
   /// Turns every page by quarter turns clockwise; answers the new page sizes.
   static const rotate = 'rotate';
 
@@ -114,6 +119,17 @@ class _PageGeometry {
     final (x1, y1) = toDisplay(l, t);
     final (x2, y2) = toDisplay(r, b);
     return [math.min(x1, x2), math.min(y1, y2), math.max(x1, x2), math.max(y1, y2)];
+  }
+
+  /// How far down the displayed page the point ([x], [y]) is (PDF
+  /// coordinates; either may be NaN, left out by the destination). Null when
+  /// the coordinate that runs down the displayed page is the one left out.
+  double? topOf(double x, double y) {
+    // Turned a quarter, the page's x runs down the screen.
+    final down = rotation.isOdd ? x : y;
+    if (down.isNaN) return null;
+    final (_, displayTop) = toDisplay(x.isNaN ? left : x, y.isNaN ? top : y);
+    return displayTop;
   }
 }
 
@@ -310,6 +326,7 @@ class _Worker {
       PdfiumOp.search => _search(_document(args[0]), args[1]! as int, args[2]! as String),
       PdfiumOp.links => _links(_document(args[0]), args[1]! as int),
       PdfiumOp.outline => _outline(_document(args[0])),
+      PdfiumOp.top => _top(_document(args[0]), args[1]! as int, args[2]! as double, args[3]! as double),
       PdfiumOp.rotate => _rotate(_document(args[0]), args[1]! as int),
       _ => throw _WorkerError('internal', 'Unknown operation ${task.op}'),
     };
@@ -523,7 +540,7 @@ class _Worker {
   }
 
   /// Link annotations, plus web addresses written as text: `[url or null,
-  /// page or -1, rects...]` per link.
+  /// page or -1, rects, point or null]` per link (see [_pointOf]).
   Object? _links(_Document document, int index) {
     final page = document.page(index);
     final geometry = document.geometry(index);
@@ -545,7 +562,7 @@ class _Worker {
               if (length > 1) {
                 final buffer = arena<Uint8>(length);
                 FPDFAction_GetURIPath(document.handle, action, buffer.cast(), length);
-                url = String.fromCharCodes(buffer.asTypedList(length - 1));
+                url = decodePdfUri(buffer.asTypedList(length - 1));
               }
             case PDFACTION_GOTO:
               destination = FPDFAction_GetDest(document.handle, action);
@@ -554,7 +571,12 @@ class _Worker {
         if (destination != nullptr) target = FPDFDest_GetDestPageIndex(document.handle, destination);
         if (url == null && target < 0) continue;
         final r = rect.ref;
-        links.add([url, target, Float32List.fromList(geometry.rectToDisplay(r.left, r.top, r.right, r.bottom))]);
+        links.add([
+          url,
+          target,
+          Float32List.fromList(geometry.rectToDisplay(r.left, r.top, r.right, r.bottom)),
+          destination == nullptr ? null : _pointOf(destination, arena),
+        ]);
       }
       final webLinks = FPDFLink_LoadWebLinks(document.textPage(index));
       if (webLinks != nullptr) {
@@ -587,7 +609,8 @@ class _Worker {
   static const _maxOutlineEntries = 5000;
   static const _maxOutlineDepth = 16;
 
-  /// The document's bookmarks, depth first: `[title, level, page or -1]` each.
+  /// The document's bookmarks, depth first: `[title, level, page or -1,
+  /// point or null]` each (see [_pointOf]).
   Object? _outline(_Document document) {
     final entries = <Object>[];
     final seen = <int>{};
@@ -601,15 +624,14 @@ class _Worker {
         return String.fromCharCodes(buffer.cast<Uint16>().asTypedList(length ~/ 2 - 1));
       }
 
-      int pageOf(Pointer<fpdf_bookmark_t__> bookmark) {
-        var destination = FPDFBookmark_GetDest(document.handle, bookmark);
-        if (destination == nullptr) {
-          final action = FPDFBookmark_GetAction(bookmark);
-          if (action != nullptr && FPDFAction_GetType(action) == PDFACTION_GOTO) {
-            destination = FPDFAction_GetDest(document.handle, action);
-          }
+      Pointer<fpdf_dest_t__> destinationOf(Pointer<fpdf_bookmark_t__> bookmark) {
+        final destination = FPDFBookmark_GetDest(document.handle, bookmark);
+        if (destination != nullptr) return destination;
+        final action = FPDFBookmark_GetAction(bookmark);
+        if (action != nullptr && FPDFAction_GetType(action) == PDFACTION_GOTO) {
+          return FPDFAction_GetDest(document.handle, action);
         }
-        return destination == nullptr ? -1 : FPDFDest_GetDestPageIndex(document.handle, destination);
+        return nullptr;
       }
 
       void walk(Pointer<fpdf_bookmark_t__> first, int level) {
@@ -617,7 +639,13 @@ class _Worker {
         while (bookmark != nullptr && entries.length < _maxOutlineEntries) {
           // A bookmark seen twice means the tree loops.
           if (!seen.add(bookmark.address)) return;
-          entries.add([titleOf(bookmark), level, pageOf(bookmark)]);
+          final destination = destinationOf(bookmark);
+          entries.add([
+            titleOf(bookmark),
+            level,
+            destination == nullptr ? -1 : FPDFDest_GetDestPageIndex(document.handle, destination),
+            destination == nullptr ? null : _pointOf(destination, arena),
+          ]);
           if (level < _maxOutlineDepth) walk(FPDFBookmark_GetFirstChild(document.handle, bookmark), level + 1);
           bookmark = FPDFBookmark_GetNextSibling(document.handle, bookmark);
         }
@@ -627,6 +655,23 @@ class _Worker {
     });
     return entries;
   }
+
+  /// The spot an `/XYZ` destination names on its page, as `[x, y]` in PDF
+  /// coordinates (NaN for one it leaves out); null when it names neither
+  /// (another kind of destination, or `/XYZ` with both left out). Turned
+  /// into a place on the displayed page only when followed ([_top]): that
+  /// needs the target page loaded, too costly for a whole outline.
+  static Float32List? _pointOf(Pointer<fpdf_dest_t__> destination, Arena arena) {
+    final hasX = arena<Int>(), hasY = arena<Int>(), hasZoom = arena<Int>();
+    final x = arena<Float>(), y = arena<Float>(), zoom = arena<Float>();
+    if (FPDFDest_GetLocationInPage(destination, hasX, hasY, hasZoom, x, y, zoom) == 0) return null;
+    if (hasX.value == 0 && hasY.value == 0) return null;
+    return Float32List.fromList([hasX.value != 0 ? x.value : double.nan, hasY.value != 0 ? y.value : double.nan]);
+  }
+
+  /// How far down displayed page [index] the point ([x], [y]) from
+  /// [_pointOf] is, or null when it doesn't say.
+  Object? _top(_Document document, int index, double x, double y) => document.geometry(index).topOf(x, y);
 
   /// Lower case one UTF-16 unit at a time, so offsets stay put.
   static String _fold(String text) {
@@ -638,5 +683,16 @@ class _Worker {
       out.write(folded.length == 1 ? folded : String.fromCharCode(unit));
     }
     return out.toString();
+  }
+}
+
+/// A link annotation's address from its raw bytes. PDF says ASCII (7-bit),
+/// but files put UTF-8 there, so it is read as UTF-8; bytes that aren't
+/// valid UTF-8 are read one character per byte (Latin-1), as before.
+String decodePdfUri(List<int> bytes) {
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    return latin1.decode(bytes);
   }
 }

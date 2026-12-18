@@ -84,6 +84,27 @@ external int FPDFBookmark_GetTitle(ffi.Pointer<fpdf_bookmark_t__> bookmark, ffi.
 @ffi.Native<ffi.Int Function(ffi.Pointer<fpdf_document_t__>, ffi.Pointer<fpdf_dest_t__>)>()
 external int FPDFDest_GetDestPageIndex(ffi.Pointer<fpdf_document_t__> document, ffi.Pointer<fpdf_dest_t__> dest);
 
+@ffi.Native<
+  ffi.Int Function(
+    ffi.Pointer<fpdf_dest_t__>,
+    ffi.Pointer<ffi.Int>,
+    ffi.Pointer<ffi.Int>,
+    ffi.Pointer<ffi.Int>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+  )
+>()
+external int FPDFDest_GetLocationInPage(
+  ffi.Pointer<fpdf_dest_t__> dest,
+  ffi.Pointer<ffi.Int> hasXVal,
+  ffi.Pointer<ffi.Int> hasYVal,
+  ffi.Pointer<ffi.Int> hasZoomVal,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
+  ffi.Pointer<ffi.Float> zoom,
+);
+
 @ffi.Native<ffi.Void Function(ffi.Pointer<fpdf_pagelink_t__>)>()
 external void FPDFLink_CloseWebLinks(ffi.Pointer<fpdf_pagelink_t__> link_page);
 

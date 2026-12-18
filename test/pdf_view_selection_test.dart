@@ -131,6 +131,61 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('a triple click on a link selects its line without following it; a plain click follows it', (
+    tester,
+  ) async {
+    final (controller, where) = await open(tester);
+    final at = where('Go');
+    await mouse(tester, at);
+    for (var i = 0; i < 3; i++) {
+      await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pump(const Duration(milliseconds: 400));
+    // Give a followed link time to land (it reads the page's links in the worker).
+    for (var i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(controller.selectedText(), startsWith('Go to the end'));
+    expect(controller.currentPage, 1, reason: 'the link was not followed');
+
+    // Clicks are counted in real time: let the triple click lapse.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 400)));
+
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 400));
+    await _until(tester, () => controller.currentPage == 3);
+    expect(controller.hasSelection.value, isFalse);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a finger tap after a mouse double click on a word is a plain tap: it follows a link', (tester) async {
+    final (controller, where) = await open(tester);
+    final at = where('Go');
+    await mouse(tester, at);
+    // Far enough apart for the view's double-tap recogniser to see a double
+    // tap (kDoubleTapMinTime): it then wins over the page's tap.
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.selectedText(), 'Go');
+    for (var i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(controller.currentPage, 1, reason: 'the double click did not follow the link');
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 400)));
+
+    // The same screen's touch: a finger tap on the link.
+    await tester.tapAt(at);
+    await tester.pump(const Duration(milliseconds: 400));
+    await _until(tester, () => controller.currentPage == 3);
+    expect(controller.hasSelection.value, isFalse);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('a plain click clears the selection', (tester) async {
     final (controller, where) = await open(tester);
     controller.selection.select(const PdfCaret(0, 0), const PdfCaret(0, 5));

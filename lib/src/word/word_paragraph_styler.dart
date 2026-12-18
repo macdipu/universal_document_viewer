@@ -239,8 +239,8 @@ class WordParagraphStyler {
     final contentStart = children.length;
     for (final inline in paragraph.inlines) {
       switch (inline) {
-        case WordText(:final text, :final format, :final link):
-          final style = textStyle(format, fill, link: link != null);
+        case WordText(:final text, :final format, :final link, :final decorateLink):
+          final style = textStyle(format, fill, link: link != null && decorateLink);
           final recognizer = link == null || tap == null || onLink == null ? null : tap(() => onLink(link));
           // Cut where highlights start and end inside this text.
           final cuts = <int>{0, text.length};
@@ -259,8 +259,10 @@ class WordParagraphStyler {
             } else {
               final superscript = format.verticalPosition == VerticalTextPosition.superscript;
               final small = pieceStyle.copyWith(fontSize: (pieceStyle.fontSize ?? 14) * 0.65);
+              // Raised or lowered text is its own little paragraph; a link's
+              // recognizer goes on it there, so it stays tappable.
               addWidget(
-                Text(shown, style: small),
+                Text.rich(TextSpan(text: shown, style: small, recognizer: recognizer)),
                 _textSize(shown, small),
                 piece.length,
                 superscript ? PlaceholderAlignment.top : PlaceholderAlignment.bottom,

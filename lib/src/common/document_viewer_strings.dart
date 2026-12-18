@@ -242,6 +242,13 @@ class DocumentViewerStrings {
 
   /// Spoken when the selection changes: "Selected B2:D5".
   String selected(String what) => 'Selected $what';
+
+  // ---- Links
+
+  /// Shown when a link in a document can't be opened: no app handles it,
+  /// its address isn't one the viewer opens, or its target isn't in the
+  /// document.
+  String get linkCouldNotOpen => "Couldn't open this link.";
 }
 
 /// Gives the package's widgets below it [strings] instead of English.

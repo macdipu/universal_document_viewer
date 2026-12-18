@@ -48,6 +48,7 @@ const _functions = {
   'FPDFAction_GetDest',
   'FPDFAction_GetURIPath',
   'FPDFDest_GetDestPageIndex',
+  'FPDFDest_GetLocationInPage',
   'FPDFBookmark_GetFirstChild',
   'FPDFBookmark_GetNextSibling',
   'FPDFBookmark_GetTitle',

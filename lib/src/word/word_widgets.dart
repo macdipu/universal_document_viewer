@@ -187,9 +187,11 @@ class _WordParagraphViewState extends State<WordParagraphView> {
     return ListenableBuilder(
       listenable: scope.search,
       builder: (context, _) {
-        _disposeRecognizers();
         return LayoutBuilder(
           builder: (context, constraints) {
+            // The recognizers are made by this builder, which also runs on its
+            // own (a new width): the previous build's go here.
+            _disposeRecognizers();
             final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 600.0;
             return _buildParagraph(context, scope, styler, ParagraphGeometry(widget.paragraph, width), paged);
           },

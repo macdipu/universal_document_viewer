@@ -78,6 +78,28 @@ class WordPagination {
   /// Paragraph number (see [WordDocumentLayout]) -> index into [pages] of
   /// the page it starts on.
   final Map<int, int> pageOfParagraph;
+
+  /// Index into [pages] of the page showing plain-text offset [textOffset]
+  /// of paragraph [number]: for a paragraph split across pages (at a page
+  /// break or the page's foot), the page of the piece holding that offset.
+  /// Null when the paragraph isn't placed on a page.
+  int? pageOfText(int number, int textOffset) {
+    final first = pageOfParagraph[number];
+    if (first == null || textOffset <= 0) return first;
+    var page = first;
+    for (var i = first; i < pages.length; i++) {
+      var onPage = false;
+      for (final entry in pages[i].entries) {
+        if (entry.number != number) continue;
+        onPage = true;
+        if (entry.textOffset > textOffset) return page;
+        page = i;
+      }
+      // The pieces of a paragraph are on consecutive pages.
+      if (!onPage && i > first) break;
+    }
+    return page;
+  }
 }
 
 /// Measures blocks exactly as the widgets lay them out: paragraphs through
@@ -231,8 +253,22 @@ class WordMeasurer {
         tail.add(inline);
       } else if (inline is WordText) {
         final at = cut - offset;
-        head.add(WordText(inline.text.substring(0, at), format: inline.format, link: inline.link));
-        tail.add(WordText(inline.text.substring(at), format: inline.format, link: inline.link));
+        head.add(
+          WordText(
+            inline.text.substring(0, at),
+            format: inline.format,
+            link: inline.link,
+            decorateLink: inline.decorateLink,
+          ),
+        );
+        tail.add(
+          WordText(
+            inline.text.substring(at),
+            format: inline.format,
+            link: inline.link,
+            decorateLink: inline.decorateLink,
+          ),
+        );
       } else {
         head.add(inline);
       }

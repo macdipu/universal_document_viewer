@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+Links, bookmarks and contents navigation work in every format. Additive: no API is removed. No new dependency.
+
+- **Opening links is safer and says when it fails.** Every viewer opens links the same way: `http`, `https`, `mailto` and `tel` only (never `javascript:`, `file:` or `intent:`); a bare `www.example.com` gets `https://` and a bare e-mail address `mailto:`. A link that can't be opened, or whose target isn't in the document, shows `DocumentViewerStrings.linkCouldNotOpen` in the nearest `ScaffoldMessenger` instead of doing nothing.
+- **PDF.**
+  - Bookmarks and links go to the exact point they name (/XYZ), not the page top. New: `PdfLink.pagePoint`, `PdfOutlineEntry.pagePoint` and `PdfiumDocument.topOf(page, point)`.
+  - Untitled bookmarks are kept, so their children keep their level.
+  - Addresses are read as UTF-8, with a Latin-1 fallback.
+  - A double or triple click on a link selects text and no longer follows the link.
+  - The mouse shows a hand over links.
+  - `PdfiumDocument.links` gives a link to a missing page with `page` and `url` both null.
+- **Word.**
+  - Bookmark names match in any case, like Word.
+  - Bookmarks placed around tables, rows and cells work.
+  - A link with an address opens it even when a bookmark of the same name exists.
+  - Unquoted `HYPERLINK \l name` works.
+  - Raised and lowered link text can be tapped.
+  - Links keep their own style; table-of-contents entries are no longer forced blue and underlined. New `WordText.decorateLink`.
+  - Jumps land on the right page in page view and no longer give up in long documents.
+  - Footnotes cited only from endnotes are read.
+  - A link inside the note sheet closes the sheet before jumping.
+  - The outline leaves out headings in headers, footers and notes, and recognises built-in Heading 1–9 styles that have no outline level.
+- **Spreadsheets.**
+  - Internal links accept defined names, whole columns and rows, ranges and `$` references, match sheet names in any case, and select their target. `goToCell` accepts the same. New: `DefinedName` and `Workbook.definedNames`.
+  - `HYPERLINK()` formulas with a literal or same-sheet cell address become links.
+  - `r:id` plus `location` opens `address#location`.
+  - CSV cells that are only a web or e-mail address become links.
+- **Slides.**
+  - Hyperlinks on text runs, text shapes and pictures work, both web addresses and jumps (to a slide, next, previous, first, last). Macro, program and file actions are ignored.
+  - New: `PptxRun`, `PptxLink` (`PptxUrlLink`, `PptxSlideLink`, `PptxJumpLink`), `PptxSlideJump`, `PptxParagraph.runs` and `.link`, `PptxImage.link`, `SlideCard.onLink`.
+- **Markdown.**
+  - `#heading` links (GitHub-style slugs) and footnote links scroll the preview.
+  - Choosing a contents entry in Preview stays in Preview.
+  - The outline adds setext headings, shows plain-text titles, keeps `# C#` intact, and tracks code fences correctly.
+  - Images inside links can be tapped.
+  - Relative file links show the failure message.
+- **Plain text.** Web and e-mail addresses are tappable links. Switch off with `PlainTextView(detectLinks: false)`.
+
 ## 0.5.0
 
 **Breaking: the widgets are now `material_ui` widgets.** Flutter 3.47 moved Material out of the framework into the `material_ui` package and deprecated `package:flutter/material.dart`. The two are separate copies of Material, with different `Theme`, `ThemeData` and `MaterialLocalizations` types, so a widget built on one cannot see the other's theme. The package now uses `package:material_ui/material_ui.dart` throughout, which means:

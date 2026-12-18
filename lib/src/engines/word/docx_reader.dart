@@ -122,6 +122,14 @@ class _DocxParser {
   /// The note being read, so its `w:footnoteRef` can show its own mark.
   String? _currentNoteLabel;
 
+  /// Bookmarks met outside a paragraph (before a table, between rows or
+  /// cells): they mark the next paragraph read, so a link to one lands there.
+  final _pendingBookmarks = <String>[];
+
+  /// Whether the paragraph being read is a table of contents entry (a
+  /// `TOC 1`..`TOC 9` style): its links keep the entry's own look.
+  bool _inTableOfContents = false;
+
   /// Text boxes open around the content being read. Word doesn't nest them,
   /// so a deep nest is a hostile file: past [_maxTextBoxDepth] the inner
   /// boxes are skipped rather than recursed into.
@@ -150,17 +158,35 @@ class _DocxParser {
     final context = _context(documentPath, mainBody: true);
     final body = wChild(document.rootElement, 'body');
     final blocks = body == null ? <WordBlock>[] : _blocks(body, context);
+    // Bookmarks after the last paragraph have nothing to mark.
+    _pendingBookmarks.clear();
     // The body's own sectPr describes the last section.
     _sections.add(_section(wChild(body, 'sectPr'), context));
     _fields.clear();
 
-    final footnotes = _notes(rels, 'footnotes', 'footnote', _footnoteLabels);
-    final endnotes = _notes(rels, 'endnotes', 'endnote', _endnoteLabels);
+    // A note can refer to a note of the other kind (an endnote citing a
+    // footnote), which numbers it only once read: read both until no new
+    // reference turns up.
+    final footnotes = <String, List<WordBlock>>{};
+    final endnotes = <String, List<WordBlock>>{};
+    final footnotePart = _notesPart(rels, 'footnotes');
+    final endnotePart = _notesPart(rels, 'endnotes');
+    // A pass adds labels only by reading a note not read before, so there
+    // can be no more productive passes than there are notes.
+    final noteCount =
+        (footnotePart == null ? 0 : wChildren(footnotePart.doc.rootElement, 'footnote').length) +
+        (endnotePart == null ? 0 : wChildren(endnotePart.doc.rootElement, 'endnote').length);
+    for (var pass = 0; pass <= noteCount; pass++) {
+      final before = _footnoteLabels.length + _endnoteLabels.length;
+      _notes(footnotePart, 'footnote', _footnoteLabels, footnotes);
+      _notes(endnotePart, 'endnote', _endnoteLabels, endnotes);
+      if (_footnoteLabels.length + _endnoteLabels.length == before) break;
+    }
     return WordDocument(
       body: blocks,
       sections: _inheritHeadersAndFooters(_sections),
-      footnotes: footnotes,
-      endnotes: endnotes,
+      footnotes: _inLabelOrder(footnotes, _footnoteLabels),
+      endnotes: _inLabelOrder(endnotes, _endnoteLabels),
       images: _images,
       linkColor: theme.color('hlink') ?? 0xFF0563C1,
     );
@@ -186,6 +212,8 @@ class _DocxParser {
             walk(child);
           case 'AlternateContent':
             if (_alternate(child) case final chosen?) walk(chosen);
+          case 'bookmarkStart':
+            _pendBookmark(child);
         }
       }
     }
@@ -200,6 +228,28 @@ class _DocxParser {
   XmlElement? _alternate(XmlElement element) =>
       element.childElements.where((e) => e.localName == 'Choice').firstOrNull ??
       element.childElements.where((e) => e.localName == 'Fallback').firstOrNull;
+
+  /// Puts the pending bookmarks at the start of the first paragraph in
+  /// [blocks], if there is one; otherwise they stay pending.
+  void _markFirstParagraph(List<WordBlock> blocks) {
+    if (_pendingBookmarks.isEmpty) return;
+    final index = blocks.indexWhere((block) => block is WordParagraph);
+    if (index < 0) return;
+    final paragraph = blocks[index] as WordParagraph;
+    blocks[index] = WordParagraph(
+      [for (final name in _pendingBookmarks) WordBookmark(name), ...paragraph.inlines],
+      format: paragraph.format,
+      marker: paragraph.marker,
+      outlineLevel: paragraph.outlineLevel,
+    );
+    _pendingBookmarks.clear();
+  }
+
+  /// Keeps a `w:bookmarkStart` met between blocks for the next paragraph.
+  void _pendBookmark(XmlElement element) {
+    final name = wAttr(element, 'name');
+    if (name != null && name != '_GoBack') _pendingBookmarks.add(name);
+  }
 
   /// A paragraph, plus any blocks it carries along: text boxes' content,
   /// anchored images, and a section break when it ends a section.
@@ -223,15 +273,24 @@ class _DocxParser {
     run.overrideWith(styleRun);
 
     final carried = <WordBlock>[];
-    final inlines = <WordInline>[];
-    _inlines(element, part, run, inlines, carried, link: null);
+    final inlines = <WordInline>[for (final name in _pendingBookmarks) WordBookmark(name)];
+    _pendingBookmarks.clear();
+    final outerTableOfContents = _inTableOfContents;
+    _inTableOfContents = styles.isTableOfContents(direct.styleId);
+    try {
+      _inlines(element, part, run, inlines, carried, link: null);
+    } finally {
+      _inTableOfContents = outerTableOfContents;
+    }
 
     ListMarker? marker;
     if (numId != null && numId != 0) {
       final markRun = run.copy()..overrideWith(RunProps()..read(wChild(pPr, 'rPr'), theme));
       marker = numbering.next(numId, numLevel, markRun);
     }
-    final outline = paragraph.outlineLevel;
+    // Without an outline level, Word's built-in "Heading 1".."Heading 9"
+    // styles still make headings.
+    final outline = paragraph.outlineLevel ?? styles.headingLevel(direct.styleId);
     final result = <WordBlock>[
       WordParagraph(
         _mergeTexts(inlines),
@@ -264,8 +323,13 @@ class _DocxParser {
         case 'r':
           _run(child, part, paragraphRun, out, carried, link: link);
         case 'hyperlink':
+          // Only an external relationship is an address: an internal one
+          // names a part of this package, which isn't something to open.
           final target = switch (wAttr(child, 'id')) {
-            final id? => part.relationships[id]?.target,
+            final id? => switch (part.relationships[id]) {
+              final rel? when rel.external => rel.target,
+              _ => null,
+            },
             null => null,
           };
           final anchor = wAttr(child, 'anchor');
@@ -321,10 +385,17 @@ class _DocxParser {
     required WordLink? link,
   }) {
     final rPr = wChild(element, 'rPr');
+    final character = styles.characterStyle(wAttr(wChild(rPr, 'rStyle'), 'val'));
+    final own = RunProps()..read(rPr, theme);
     final props = paragraphRun.copy()
-      ..toggleWith(styles.characterStyle(wAttr(wChild(rPr, 'rStyle'), 'val')))
-      ..overrideWith(RunProps()..read(rPr, theme));
+      ..toggleWith(character)
+      ..overrideWith(own);
     final format = props.build();
+    // A linked run the document styles itself (the Hyperlink character
+    // style, a direct colour or underline) keeps that look, and so does a
+    // table of contents entry; any other link is drawn as one by the viewer.
+    final decorateLink =
+        (own.color ?? character.color) == null && (own.underline ?? character.underline) == null && !_inTableOfContents;
     final hidden = props.hidden ?? false;
 
     bool visible() => !hidden && _fields.every((f) => f.showingResult);
@@ -343,7 +414,7 @@ class _DocxParser {
         field.saved.write(value);
         return;
       }
-      out.add(WordText(value, format: format, link: currentLink()));
+      out.add(WordText(value, format: format, link: currentLink(), decorateLink: decorateLink));
     }
 
     void handle(XmlElement child) {
@@ -435,13 +506,15 @@ class _DocxParser {
     element.childElements.forEach(handle);
   }
 
-  /// `HYPERLINK "url"` or `HYPERLINK \l "bookmark"` -> a link.
+  /// `HYPERLINK "url"` or `HYPERLINK \l "bookmark"` -> a link. The bookmark
+  /// may also be unquoted (`HYPERLINK \l _Toc123`).
   WordLink? _hyperlinkField(String? instruction) {
     if (instruction == null) return null;
     final match = RegExp(r'^\s*HYPERLINK\s+(.*)$', caseSensitive: false).firstMatch(instruction);
     if (match == null) return null;
     final args = match.group(1)!;
-    final anchor = RegExp(r'\\l\s+"([^"]*)"').firstMatch(args)?.group(1);
+    final anchorMatch = RegExp(r'\\l\s+(?:"([^"]*)"|([^\s\\"]+))').firstMatch(args);
+    final anchor = anchorMatch?.group(1) ?? anchorMatch?.group(2);
     final url =
         RegExp(r'^\s*"([^"]*)"').firstMatch(args)?.group(1) ?? RegExp(r'^\s*([^\s\\"]+)').firstMatch(args)?.group(1);
     if (url == null && anchor == null) return null;
@@ -591,7 +664,10 @@ class _DocxParser {
     ];
 
     // Rows may sit inside content controls or tracked insertions.
+    // Bookmarks between rows mark the next row's first paragraph: row index
+    // -> the bookmarks before it (index rowCount: after the last row).
     final rowElements = <XmlElement>[];
+    final rowBookmarks = <int, List<XmlElement>>{};
     void collectRows(XmlElement parent) {
       for (final child in parent.childElements) {
         switch (child.localName) {
@@ -601,6 +677,8 @@ class _DocxParser {
             if (wChild(child, 'sdtContent') case final content?) collectRows(content);
           case 'customXml' || 'ins':
             collectRows(child);
+          case 'bookmarkStart':
+            (rowBookmarks[rowElements.length] ??= []).add(child);
         }
       }
     }
@@ -614,7 +692,10 @@ class _DocxParser {
     final mergeOrigins = <int, _CellDraft>{};
 
     for (var r = 0; r < rowCount; r++) {
+      rowBookmarks[r]?.forEach(_pendBookmark);
       final cellElements = <XmlElement>[];
+      // Likewise bookmarks between cells: cell index -> those before it.
+      final cellBookmarks = <int, List<XmlElement>>{};
       void collectCells(XmlElement parent) {
         for (final child in parent.childElements) {
           switch (child.localName) {
@@ -624,6 +705,8 @@ class _DocxParser {
               if (wChild(child, 'sdtContent') case final content?) collectCells(content);
             case 'customXml' || 'ins':
               collectCells(child);
+            case 'bookmarkStart':
+              (cellBookmarks[cellElements.length] ??= []).add(child);
           }
         }
       }
@@ -634,6 +717,7 @@ class _DocxParser {
       var gridColumn = gridBefore.clamp(0, _maxGridColumns);
       final lastGridColumn = (gridCount ?? 0) - 1;
       for (var c = 0; c < cellElements.length; c++) {
+        cellBookmarks[c]?.forEach(_pendBookmark);
         final tc = cellElements[c];
         final tcPr = wChild(tc, 'tcPr');
         // A span below one would break the column arithmetic; a huge one
@@ -680,7 +764,14 @@ class _DocxParser {
           borders: cellBorders,
         );
         if (continues) {
-          mergeOrigins[gridColumn]?.rowSpan++;
+          final origin = mergeOrigins[gridColumn];
+          origin?.rowSpan++;
+          // The covered cell's content isn't read: bookmarks before or in
+          // it mark the merged cell, which shows in its place.
+          if (origin != null) {
+            tc.descendantElements.where((e) => e.localName == 'bookmarkStart').forEach(_pendBookmark);
+            _markFirstParagraph(origin.blocks);
+          }
         } else if (vMerge != null) {
           mergeOrigins[gridColumn] = draft;
         } else {
@@ -689,8 +780,10 @@ class _DocxParser {
         row.add(draft);
         gridColumn += span;
       }
+      cellBookmarks[cellElements.length]?.forEach(_pendBookmark);
       drafts.add(row);
     }
+    rowBookmarks[rowCount]?.forEach(_pendBookmark);
 
     return WordTable(
       columnWidths: columnWidths,
@@ -807,11 +900,16 @@ class _DocxParser {
     final doc = package.readXml(path);
     if (doc == null) return const [];
     final saved = List.of(_fields);
+    final savedBookmarks = List.of(_pendingBookmarks);
     _fields.clear();
+    _pendingBookmarks.clear();
     final blocks = _blocks(doc.rootElement, _context(path));
     _fields
       ..clear()
       ..addAll(saved);
+    _pendingBookmarks
+      ..clear()
+      ..addAll(savedBookmarks);
     return blocks;
   });
 
@@ -838,36 +936,46 @@ class _DocxParser {
     return result;
   }
 
-  /// Footnotes or endnotes that the text refers to, in reference order.
-  Map<String, List<WordBlock>> _notes(
-    List<OpcRelationship> rels,
-    String kind,
-    String element,
-    Map<String, String> labels,
-  ) {
-    if (labels.isEmpty) return const {};
+  /// The footnotes or endnotes part ([kind]), read once, with its context.
+  ({XmlDocument doc, _PartContext context})? _notesPart(List<OpcRelationship> rels, String kind) {
     final rel = rels.where((r) => !r.external && r.isOfType(kind)).firstOrNull;
     final doc = rel == null ? null : package.readXml(rel.target);
-    if (doc == null) return const {};
-    final context = _context(rel!.target);
-    final byId = {for (final note in wChildren(doc.rootElement, element)) ?wAttr(note, 'id'): note};
-    final notes = <String, List<WordBlock>>{};
+    if (doc == null) return null;
+    return (doc: doc, context: _context(rel!.target));
+  }
+
+  /// Reads into [notes] the footnotes or endnotes that are referred to
+  /// ([labels]) and not read yet.
+  void _notes(
+    ({XmlDocument doc, _PartContext context})? part,
+    String element,
+    Map<String, String> labels,
+    Map<String, List<WordBlock>> notes,
+  ) {
+    if (part == null || labels.length == notes.length) return;
+    final byId = {for (final note in wChildren(part.doc.rootElement, element)) ?wAttr(note, 'id'): note};
     // A note can refer to another note, which numbers it (adds to [labels])
     // while this walks them: work through a list that grows to match.
     final pending = labels.keys.toList();
     for (var i = 0; i < pending.length; i++) {
       final id = pending[i];
       final note = byId[id];
-      if (note != null) {
+      if (note != null && !notes.containsKey(id)) {
         _currentNoteLabel = labels[id];
-        notes[id] = _blocks(note, context);
+        notes[id] = _blocks(note, part.context);
         _fields.clear();
+        _pendingBookmarks.clear();
       }
       if (labels.length > pending.length) pending.addAll(labels.keys.skip(pending.length));
     }
     _currentNoteLabel = null;
-    return notes;
   }
+
+  /// [notes] in reference order (the order [labels] numbered them in).
+  static Map<String, List<WordBlock>> _inLabelOrder(Map<String, List<WordBlock>> notes, Map<String, String> labels) => {
+    for (final id in labels.keys)
+      if (notes.containsKey(id)) id: notes[id]!,
+  };
 
   /// Adjacent text with the same formatting and link becomes one piece:
   /// fewer spans to lay out.
@@ -878,8 +986,14 @@ class _DocxParser {
       if (inline is WordText &&
           previous is WordText &&
           previous.format == inline.format &&
-          previous.link == inline.link) {
-        merged[merged.length - 1] = WordText(previous.text + inline.text, format: inline.format, link: inline.link);
+          previous.link == inline.link &&
+          previous.decorateLink == inline.decorateLink) {
+        merged[merged.length - 1] = WordText(
+          previous.text + inline.text,
+          format: inline.format,
+          link: inline.link,
+          decorateLink: inline.decorateLink,
+        );
       } else {
         merged.add(inline);
       }
