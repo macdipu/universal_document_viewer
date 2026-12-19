@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 Links, bookmarks and contents navigation work in every format. Additive: no API is removed. No new dependency.
 
