@@ -614,8 +614,29 @@ class SpreadsheetController extends DocumentController {
     return grid.visibleRows.isEmpty ? 0 : grid.visibleRows[grid.visibleRowAtScrollOffset(_lastVerticalOffset / _zoom)];
   }
 
-  void _updateLocation() =>
-      updateLocation(DocumentLocation(current: _topRow + 1, count: currentRows.length, unit: DocumentUnit.row));
+  /// The first sheet row (from 0) wholly in view below the headers and
+  /// frozen rows: the row at the top, or the next one when the top row is
+  /// partly scrolled off (unless the next one doesn't fit in view either).
+  int get _firstFullyVisibleRow {
+    final grid = geometry;
+    final rows = grid.visibleRows;
+    if (rows.isEmpty) return 0;
+    final offset = _lastVerticalOffset / _zoom;
+    final index = grid.visibleRowAtScrollOffset(offset);
+    final top = offset + grid.frozenHeight;
+    // Half a pixel of slack for the rounding of zoomed offsets.
+    const slack = 0.5;
+    if (grid.rowStart(index) >= top - slack || index + 1 >= rows.length) return rows[index];
+    if (verticalController.hasClients) {
+      final window = verticalController.position.viewportDimension / _zoom - metrics.headerHeight - grid.frozenHeight;
+      if (grid.rowStart(index + 2) > top + window + slack) return rows[index];
+    }
+    return rows[index + 1];
+  }
+
+  void _updateLocation() => updateLocation(
+    DocumentLocation(current: _firstFullyVisibleRow + 1, count: currentRows.length, unit: DocumentUnit.row),
+  );
 
   /// Scrolls row [number] (from 1, as Excel numbers rows) to the top.
   @override

@@ -206,6 +206,18 @@ void main() {
     expect(controller.location.value.current, greaterThan(52));
   });
 
+  testWidgets('reflowed, a document that fits on the screen is 100% through', (tester) async {
+    final controller = await load(tester, lines(2));
+    await pumpView(tester, controller);
+    await tester.pump();
+    expect(controller.location.value, const DocumentLocation(current: 100, count: 100, unit: DocumentUnit.percent));
+    controller.toggleViewMode();
+    await tester.pump();
+    controller.toggleViewMode();
+    await tester.pump();
+    await tester.pump();
+    expect(controller.location.value, const DocumentLocation(current: 100, count: 100, unit: DocumentUnit.percent));
+  });
   testWidgets('zoom reflows the text larger, within limits, keeping the place', (tester) async {
     final controller = await load(tester, lines(300));
     await pumpView(tester, controller);

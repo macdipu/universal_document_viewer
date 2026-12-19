@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -107,5 +109,28 @@ void main() {
     await tester.tap(find.text('Boxed'));
     await tester.pumpAndSettle();
     expect(find.text('Formula'), findsNothing, reason: 'a plain cell has no formula line');
+  });
+
+  testWidgets('location counts the first row wholly in view, not one partly scrolled off', (tester) async {
+    final controller = SpreadsheetController();
+    addTearDown(controller.dispose);
+    await tester.runAsync(
+      () => controller.loadBytes(Uint8List.fromList(utf8.encode([for (var i = 1; i <= 200; i++) 'r$i,x'].join('\n')))),
+    );
+    await pumpGrid(tester, controller);
+    final grid = controller.geometry;
+    Future<int> rowAt(double offset) async {
+      controller.verticalController.jumpTo(offset * controller.zoom);
+      await tester.pump();
+      return controller.location.value.current;
+    }
+
+    expect(controller.location.value, const DocumentLocation(current: 1, count: 200, unit: DocumentUnit.row));
+    final row6 = grid.scrollOffsetOfRow(5);
+    expect(await rowAt(row6), 6, reason: 'row 6 exactly at the top');
+    expect(await rowAt(row6 + 1), 7, reason: 'row 6 is partly scrolled off');
+    expect(await rowAt(row6 + grid.rowHeight(5) - 1), 7);
+    expect(await rowAt(row6 + grid.rowHeight(5)), 7, reason: 'row 7 exactly at the top');
+    expect(controller.position[PositionKeys.row], 6, reason: 'position still names the row at the top');
   });
 }

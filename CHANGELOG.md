@@ -28,6 +28,7 @@ Links, bookmarks and contents navigation work in every format. Additive: no API 
   - `HYPERLINK()` formulas with a literal or same-sheet cell address become links.
   - `r:id` plus `location` opens `address#location`.
   - CSV cells that are only a web or e-mail address become links.
+  - `location` counts the first row wholly in view: a row partly scrolled off the top no longer counts, so "Row x of y" is no longer one short. `position` still names the row at the top, so saved positions restore as before.
 - **Slides.**
   - Hyperlinks on text runs, text shapes and pictures work, both web addresses and jumps (to a slide, next, previous, first, last). Macro, program and file actions are ignored.
   - New: `PptxRun`, `PptxLink` (`PptxUrlLink`, `PptxSlideLink`, `PptxJumpLink`), `PptxSlideJump`, `PptxParagraph.runs` and `.link`, `PptxImage.link`, `SlideCard.onLink`.
